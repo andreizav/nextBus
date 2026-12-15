@@ -36,3 +36,13 @@ android-twa/local.properties
 *.apk
 *.aab
 *.idsig
+
+# Zero-Seed & Standard Exclusions
+.env.*
+!.env.example
+*.pem
+*.key
+*cookies*
+*credentials*
+.venv/
+__pycache__/
