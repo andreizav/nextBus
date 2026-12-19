@@ -1,12 +1,16 @@
 ---
 name: dispatch
-description: Plan and route a nextBus task using GitHub (andreizav/nextBus) as Source of Truth and Google Drive (projects/nextbus) as optional lightweight NEXT_TASK relay, outputting a terse current-step Routing Card.
+description: Manual prompt-only routing for nextBus (`/dispatch` or an explicit request for copy-paste prompts) — picks the current task and outputs a terse Launch Card (tool, model, effort, ready prompt); no execution.
 ---
 
-# Dispatch (nextBus)
+# /dispatch — Launch Card (no execution)
 
-1. Read `HANDOFF.md` and check queue (`gh issue list --repo andreizav/nextBus --label ready --state open`; in Drive mode also `scripts/drive-relay.sh queue`).
-2. Output **only** the current step:
-   - **Режим:** Последовательно (or Параллельно only if non-overlapping).
-   - **Куда и какой моделью:** `Antigravity` / `Claude Code` + exact model + `Low`/`Medium`/`High`.
-   - **Готовый промпт:** concise copy-paste prompt scoped to 1 module/slice.
+1. **Task:** the one given; otherwise `python3 ~/.agents/skills/project-init/scripts/queue-next.py --root .` (read-only pick: GitHub `ready` → Drive `inbox/` → `HANDOFF.md`).
+2. **Context:** `HANDOFF.md` + the relevant `SPEC.md` section only.
+3. **Route:** tool + model + effort per the routing matrix in `AGENTS.md`; strong models for architecture, contracts and security, Local Model only for safe routine.
+4. **Mode:** Sequential by default; Parallel only for independent areas without file overlap (say why). Current step only — never "after the report, open X".
+
+## Output
+- **Mode:** Sequential | Parallel (`<reason>`)
+- **Where & model:** `<Antigravity | Claude Code | Local Model>` — **`<model>` (`<Low|Medium|High>`)**
+- **Ready prompt:** target module/slice, goal, acceptance criteria, Zero-Seed / Action-First, tests; close with `HANDOFF.md`, commit, `finish`.

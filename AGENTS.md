@@ -24,5 +24,5 @@ Universal contract shared by **Antigravity IDE (Gemini)**, **Claude Code**, and 
 
 ## 3. Source of Truth & Handoff Protocol
 - **Single Source of Truth:** GitHub (`andreizav/nextBus`, `main`) holds all authoritative code, tests, `SPEC.md`, `HANDOFF.md` (≤ 40 lines), and rules/skills.
-- **Google Drive Lightweight Relay:** `projects/nextbus` (`1n-8LnCNit-dWpZFgmgONPFxNWFtiAbsv`, inside `projects` `1o3qpZhvlQ1kM-OipbDs5_0WB_w3aRkxH`) relays only `NEXT_TASK` and short `HANDOFF.md` updates (no NotebookLM, no secrets). Always check existing files before creating to prevent duplicates.
+- **Google Drive Lightweight Relay:** `projects/nextbus` (`1n-8LnCNit-dWpZFgmgONPFxNWFtiAbsv`, inside `projects` `1o3qpZhvlQ1kM-OipbDs5_0WB_w3aRkxH`) is only a mailbox (`inbox/` → `in-progress/` → `done/` + `HANDOFF.md`) (no NotebookLM, no secrets). Always check existing files before creating to prevent duplicates.
 - **Drive Fallback:** Project binding lives in `.agents/project.conf`; Drive is accessed via `scripts/drive-relay.sh` (`status` / `ensure-folder` / `queue` / `push`). If the CLI is missing, unauthorized, or offline (exit `3`), never fail or stall — take tasks from GitHub `ready` Issues → `HANDOFF.md` / `SPEC.md` and report `Drive: skipped (<reason>)`.
