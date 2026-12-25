@@ -244,6 +244,7 @@ export function calculateTransferWalkMinutes(walkMeters: number): number {
 
 export const MAX_ROUTE_ORIGIN_DISTANCE_METERS = 600;
 const FALLBACK_ORIGIN_SEARCH_RADIUS_METERS = 1600;
+const EXTRA_TRANSFER_MIN_SAVING = 10;
 
 function isWithinOriginRadius(
   opt: RecommendedBusOption,
@@ -976,7 +977,7 @@ export async function planBestBusesToDestination(
 
   for (const match of directMatches) {
     const allStops = await getDirectionStops(match.route_id, match.direction_id);
-    const closestOrigin = findClosestValidOriginStop(
+    const closestOrigin = !routePairCacheHit ? null : findClosestValidOriginStop(
       allStops,
       userLocation.lat,
       userLocation.lon,
@@ -1125,7 +1126,7 @@ export async function planBestBusesToDestination(
       getDirectionStops(match.leg2_route_id, match.leg2_direction_id)
     ]);
 
-    const closestOrigin = findClosestValidOriginStop(
+    const closestOrigin = !routePairCacheHit ? null : findClosestValidOriginStop(
       leg1AllStops,
       userLocation.lat,
       userLocation.lon,
@@ -1388,8 +1389,22 @@ export async function planBestBusesToDestination(
 
   const extraThreeLegOptions = new Map<string, TripLeg[]>();
 
-  // Handle up to 2 two-transfer options when direct & 1-transfer don't already cover all slots
-  if (directCandidates.length === 0 && transferCandidates.length === 0 && twoTransferRows.length > 0) {
+  const simpler = [...directCandidates, ...transferCandidates];
+  if (networkService.isLoaded() && !routeIdsFilter?.length) {
+    // One more change is worth it only when it saves real time.
+    const before = Math.min(...simpler.map((o) => o.total_arrival_min)) - EXTRA_TRANSFER_MIN_SAVING;
+    const { lat, lon } = userLocation;
+    const fastest =
+      networkService.twoTransferTrip(lat, lon, destination.lat, destination.lon, MAX_ROUTE_ORIGIN_DISTANCE_METERS, before, now) ??
+      (simpler.length === 0
+        ? networkService.twoTransferTrip(lat, lon, destination.lat, destination.lon, FALLBACK_ORIGIN_SEARCH_RADIUS_METERS, before, now)
+        : null);
+    twoTransferRows = fastest ? [fastest] : [];
+  } else if (simpler.length > 0) {
+    twoTransferRows = [];
+  }
+
+  if (twoTransferRows.length > 0) {
     for (const row of twoTransferRows.slice(0, 2)) {
       if (!row.leg3_route_id || !row.leg3_route_short_name || !row.xfer2_board_stop_id || !row.xfer2_alight_stop_id) {
         continue;
@@ -1879,10 +1894,17 @@ export async function planBestBusesToDestination(
 
   // A bus in five hours is not an alternative to a trip that ends in half an hour.
   const reasonable = keepReasonableArrivals([...directCandidates, ...transferPool]);
-  const selectedOptions = selectTop3MixedOptions(
+  const closest = selectTop3MixedOptions(
     directCandidates.filter((o) => reasonable.has(o)),
     transferPool.filter((o) => reasonable.has(o)),
     3
+  );
+  // The options are chosen by the closest stop, but the fastest trip is always one of them.
+  const fastestOption = [...reasonable].sort((a, b) => a.total_arrival_min - b.total_arrival_min)[0];
+  const isFastest = (o: RecommendedBusOption): boolean =>
+    o.bus === fastestOption.bus && o.total_arrival_min === fastestOption.total_arrival_min;
+  const selectedOptions = (
+    !fastestOption || closest.some(isFastest) ? closest : [...closest.slice(0, 2), fastestOption]
   )
     .sort((a, b) => a.total_arrival_min - b.total_arrival_min)
     .map((option, i) => ({ ...option, rank: (i + 1) as 1 | 2 | 3 }));

@@ -16,6 +16,12 @@ type QueryValue = string | number | boolean | null | undefined;
 
 const REQUEST_TIMEOUT_MS = 30_000;
 
+export class HttpError extends Error {
+  constructor(readonly status: number) {
+    super(`HTTP ${status}`);
+  }
+}
+
 /** The only place that talks to the server. Any failure is thrown, callers decide what to show. */
 @Injectable({ providedIn: 'root' })
 export class TransitApiService {
@@ -53,7 +59,7 @@ export class TransitApiService {
 
   private async request<T>(url: string, init: RequestInit = {}): Promise<T> {
     const response = await fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) throw new HttpError(response.status);
     return (await response.json()) as T;
   }
 }

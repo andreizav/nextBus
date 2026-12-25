@@ -1555,15 +1555,7 @@ class SupabaseService {
       }
     }
 
-    let options = Array.from(collected.values());
-    if (networkService.isLoaded()) {
-      const now = new Date();
-      options = options.map(({ score, row }) => ({
-        row,
-        score: networkService.twoTransferArrival(row, now) ?? 10_000 + score
-      }));
-    }
-    return options
+    return Array.from(collected.values())
       .sort((a, b) => a.score - b.score)
       .slice(0, 6)
       .map((item) => item.row);
@@ -1587,19 +1579,6 @@ class SupabaseService {
       radiusMeters,
       300
     );
-
-    // Lines that exist but do not run now must not hide a longer trip that does.
-    if (
-      networkService.isLoaded() &&
-      maxTransfers >= 2 &&
-      !singleTransfers.some((m) => networkService.transferArrival(m) !== null)
-    ) {
-      const now = new Date();
-      const running = (
-        await this.findTwoTransferTripsViaHubs(originLat, originLon, destLat, destLon, Math.max(radiusMeters, 800))
-      ).filter((m) => networkService.twoTransferArrival(m, now) !== null);
-      if (running.length > 0) return running;
-    }
 
     if (singleTransfers.length > 0) {
       return singleTransfers.map((m) => ({
@@ -1648,7 +1627,8 @@ class SupabaseService {
       }));
     }
 
-    if (maxTransfers >= 2) {
+    // With the network in memory the planner looks for two transfers itself, knowing the best time so far.
+    if (maxTransfers >= 2 && !networkService.isLoaded()) {
       return this.findTwoTransferTripsViaHubs(
         originLat,
         originLon,
@@ -2636,13 +2616,19 @@ class SupabaseService {
       .map((t) => t.trim())
       .filter((t) => t.length >= 2 && !genericTokens.has(t) && !/^\d+$/.test(t));
 
+    if (networkService.isLoaded() && nearLat !== undefined && nearLon !== undefined && distinguishing.length > 0) {
+      // One common word is not enough: "Ein" is not a reason to go to Einstein street.
+      const hits = networkService.stopsWithWords(distinguishing, nearLat, nearLon);
+      if (hits.length > 0) return hits;
+    }
+
     const candidatesToTry: string[] = [];
     if (/(?:תעשייה|אזה["״׳']{0,2}ת|אזהת)/.test(cleaned) && distinguishing.length > 0) {
       for (const tok of distinguishing) {
         candidatesToTry.push(`אזה''ת ${tok}`, `תעשייה ${tok}`);
       }
     }
-    candidatesToTry.push(...distinguishing);
+    if (!networkService.isLoaded()) candidatesToTry.push(...distinguishing);
 
     for (const candidate of candidatesToTry) {
       const hits = await this.findPopularStopOnStreet(candidate, cityHint, nearLat, nearLon);

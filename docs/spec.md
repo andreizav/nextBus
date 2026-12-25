@@ -4,7 +4,7 @@
 **nextBus** is a Cloud-Native real-time Israeli public transit tracking service integrated with **Google Connected Apps** (Google Search & Gemini) via the **Model Context Protocol (MCP)** as well as direct standalone web/mobile usage.
 
 ### In-Memory Network (primary, since 1.2.0)
-`backend/src/services/network.service.ts` loads all stops, routes and stop orders from `backend/data/gtfs-network.json.gz`. It serves nearby lines, line lookup, direct trips and trips with one transfer, ordered by arrival time according to the timetable; trips with two transfers go through the major hubs. PostGIS RPCs below remain the fallback when the file is missing, and the source for city and street names. The pair cache `route:pair` is used only in that fallback.
+`backend/src/services/network.service.ts` loads all stops, routes and stop orders from `backend/data/gtfs-network.json.gz`. It serves nearby lines, line lookup, direct trips and trips with one transfer, ordered by arrival time according to the timetable; `twoTransferTrip` finds the earliest arrival with two transfers over the whole timetable (rounds of boardings) and is shown only when it saves at least 10 minutes. A city name ends at its busiest station (`cityStation`), a place that nobody knows returns `404 place_not_found`. PostGIS RPCs below remain the fallback when the file is missing, and the source for city and street names. The pair cache `route:pair` is used only in that fallback.
 
 The network and the timetable are built together, so stop numbers match the departure offsets:
 `cd database && DATABASE_URL= SUPABASE_URL= SUPABASE_KEY= SUPABASE_SERVICE_KEY= npx tsx import-gtfs-schedules.ts --from-mot`

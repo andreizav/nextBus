@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { setNetworkForTests } from '../services/network.service.js';
 import {
   classifyDestinationGranularity,
   resolveDestinationText,
@@ -12,6 +13,12 @@ import {
 import { redisService } from '../services/redis.service.js';
 import { scheduleService } from '../services/schedule.service.js';
 import { supabaseService } from '../services/supabase.service.js';
+
+/** The path that works without the in-memory network. */
+function useDatabaseOnly(): void {
+  setNetworkForTests(null);
+  onTestFinished(() => setNetworkForTests(undefined));
+}
 
 describe('Intent Router & Conversational Query Parsing', () => {
   describe('classifyQueryIntent', () => {
@@ -212,6 +219,7 @@ describe('Intent Router & Conversational Query Parsing', () => {
     });
 
     it('resolves city -> central stop and street -> most popular stop with alternatives', async () => {
+      useDatabaseOnly();
       const cacheSpy = vi.spyOn(redisService, 'getJson').mockResolvedValue(null);
       const setCacheSpy = vi.spyOn(redisService, 'setJson').mockResolvedValue(undefined);
       const centralSpy = vi.spyOn(supabaseService, 'findCentralStopForCity').mockResolvedValue({
@@ -315,6 +323,7 @@ describe('Intent Router & Conversational Query Parsing', () => {
     });
 
     it('returns location_mismatch confirmation first, then plans from explicit origin when ignoreUserLocation=true', async () => {
+      useDatabaseOnly();
       vi.spyOn(redisService, 'getJson').mockResolvedValue(null);
       vi.spyOn(redisService, 'setJson').mockResolvedValue(undefined);
       vi.spyOn(redisService, 'getCachedRoutePair').mockResolvedValue(null);
@@ -446,6 +455,7 @@ describe('Intent Router & Conversational Query Parsing', () => {
     });
 
     it('resolves Eilat and Be\'er Sheva via Layer 1 GTFS central bus station and caches geo:cache with 24h TTL', async () => {
+      useDatabaseOnly();
       vi.spyOn(redisService, 'getJson').mockResolvedValue(null);
       const setJsonSpy = vi.spyOn(redisService, 'setJson').mockResolvedValue(undefined);
       const centralSpy = vi
@@ -498,6 +508,7 @@ describe('Intent Router & Conversational Query Parsing', () => {
     });
 
     it('resolves nationwide cities such as Rehovot (Реховот), Lod (לוד), and Tiberias (Тверия) via GTFS central hubs', async () => {
+      useDatabaseOnly();
       expect(classifyDestinationGranularity('Реховот')).toMatchObject({
         granularity: 'city',
         cityName: 'רחובות'

@@ -23,7 +23,7 @@ import type {
   WidgetLang
 } from '../../models/bus.models';
 import { Coords, LocationService } from '../../services/location.service';
-import { SearchRequest, TransitApiService } from '../../services/transit-api.service';
+import { HttpError, SearchRequest, TransitApiService } from '../../services/transit-api.service';
 import { cityName } from '../../shared/cities';
 import { cleanPlaceName, dayTimeText, distanceText, placeName, stopName } from '../../shared/format';
 import { MESSAGES, SUPPORTED_LANGS, detectLang, isRtl, saveLang } from '../../shared/i18n';
@@ -44,7 +44,7 @@ const LOCATION_WAIT_MS = 4_000;
 /** Start of a search when the location is unknown; the screen says so. */
 const DEFAULT_ORIGIN: Coords = { lat: 32.7895, lon: 34.964 };
 
-type Failure = 'offline' | 'server';
+type Failure = 'offline' | 'server' | 'no-place';
 
 function numberParam(params: URLSearchParams, name: string): number | null {
   const raw = params.get(name);
@@ -119,10 +119,10 @@ export class NextBusWidgetComponent implements OnInit {
   protected readonly originAssumed = computed(
     () => !this.origin() && !this.location.coords() && this.locationStatus() !== 'locating'
   );
-  protected readonly view = computed<'loading' | 'error' | 'confirm' | 'no-route' | 'no-service' | 'trip' | 'line'>(
+  protected readonly view = computed<'loading' | 'error' | 'no-place' | 'confirm' | 'no-route' | 'no-service' | 'trip' | 'line'>(
     () => {
       const state = this.state();
-      if (this.failure()) return 'error';
+      if (this.failure()) return this.failure() === 'no-place' ? 'no-place' : 'error';
       if (!state) return 'loading';
       if (state.requires_confirmation) return 'confirm';
       if (state.no_service_now) return 'no-service';
@@ -132,7 +132,7 @@ export class NextBusWidgetComponent implements OnInit {
   );
   protected readonly hasMap = computed(() => this.view() === 'trip' || this.view() === 'line');
   protected readonly canReverse = computed(
-    () => !!this.destination() && !['confirm', 'error', 'loading'].includes(this.view())
+    () => !!this.destination() && !['confirm', 'error', 'no-place', 'loading'].includes(this.view())
   );
   /** The map marks "you are here" only at the real place of the person. */
   protected readonly mapState = computed(() => {
@@ -434,8 +434,10 @@ export class NextBusWidgetComponent implements OnInit {
       this.usedDefaultOrigin = from === DEFAULT_ORIGIN;
       const data = await load(from);
       if (seq === this.actionSeq) this.accept(data, from);
-    } catch {
-      if (seq === this.actionSeq) this.failure.set(navigator.onLine ? 'server' : 'offline');
+    } catch (error) {
+      if (seq !== this.actionSeq) return;
+      const unknownPlace = error instanceof HttpError && error.status === 404;
+      this.failure.set(unknownPlace ? 'no-place' : navigator.onLine ? 'server' : 'offline');
     } finally {
       if (seq === this.actionSeq) this.busy.set(false);
     }

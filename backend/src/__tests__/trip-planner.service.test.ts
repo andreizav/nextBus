@@ -872,6 +872,8 @@ describe('Trip Planner A -> B matching and Top-3 ranking', () => {
     });
 
     it('decomposes 2-transfer intercity journeys via major hubs without calling unpruned SQL joins', async () => {
+      setNetworkForTests(null);
+      onTestFinished(() => setNetworkForTests(undefined));
       const directSpy = vi
         .spyOn(supabaseService, 'findDirectRoutesBetweenPoints')
         .mockImplementation(async (origLat, _origLon, destLat) => {
@@ -1100,6 +1102,8 @@ describe('Trip Planner A -> B matching and Top-3 ranking', () => {
     });
 
     it('uses GTFS stop_times schedules, real 2-transfer wait times, and final walk to destination in total ETA', async () => {
+      setNetworkForTests(null);
+      onTestFinished(() => setNetworkForTests(undefined));
       vi.useFakeTimers({ toFake: ['Date'] });
       // Monday 10:00 IST -> minutesSinceMidnight = 600
       vi.setSystemTime(new Date('2026-11-23T10:00:00+02:00'));

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { networkService } from './network.service.js';
 import { redisService } from './redis.service.js';
 import { supabaseService } from './supabase.service.js';
 import type {
@@ -896,6 +897,14 @@ export function classifyDestinationGranularity(rawQuery: string): DestinationCla
  * - street -> popular stop on street + alternatives (`findPopularStopOnStreet`)
  * - address / poi -> Specific landmarks -> Google Places -> OSM Nominatim -> Photon -> GTFS stop/POI lookup -> city fallback
  */
+/** Nobody knows such a place: better to say so than to send the person somewhere else. */
+export class PlaceNotFoundError extends Error {
+  constructor(readonly query: string) {
+    super(`Place not found: ${query}`);
+    this.name = 'PlaceNotFoundError';
+  }
+}
+
 export async function resolveDestinationText(
   query: string,
   userLocation: { lat: number; lon: number }
@@ -908,7 +917,7 @@ export async function resolveDestinationText(
 
   // The same street name means different places in different cities.
   const area = classification.cityName ? '' : `:${userLocation.lat.toFixed(1)},${userLocation.lon.toFixed(1)}`;
-  const cacheKey = `geo:cache:v4:${computeQueryHash(trimmed)}${area}`;
+  const cacheKey = `geo:cache:v5:${computeQueryHash(trimmed)}${area}`;
 
   const cached = await redisService.getJson<GeocodedDestination>(cacheKey);
   if (cached) {
@@ -920,7 +929,11 @@ export async function resolveDestinationText(
 
   // Layer 1a: City-only -> Central Bus Station / Hub via GTFS/PostGIS
   if (classification.granularity === 'city' && classification.cityName) {
-    const centralStop = await supabaseService.findCentralStopForCity(classification.cityName);
+    const center = getCityFallbackCenter(classification.cityName);
+    const centralStop =
+      networkService.isLoaded() && center
+        ? networkService.cityStation(center.lat, center.lon)
+        : await supabaseService.findCentralStopForCity(classification.cityName);
     if (centralStop) {
       resolved = {
         lat: centralStop.lat,
@@ -933,13 +946,12 @@ export async function resolveDestinationText(
         resolved_stop: centralStop
       };
     } else {
-      const cityCenter = getCityFallbackCenter(classification.cityName);
-      if (cityCenter) {
+      if (center) {
         resolved = {
-          lat: cityCenter.lat,
-          lon: cityCenter.lon,
-          place_name: cityCenter.place_name,
-          formatted_address: cityCenter.formatted_address,
+          lat: center.lat,
+          lon: center.lon,
+          place_name: center.place_name,
+          formatted_address: center.formatted_address,
           source: 'gazetteer',
           destination_granularity: 'city',
           city_name: classification.cityName
@@ -987,6 +999,27 @@ export async function resolveDestinationText(
         place_name: landmark.place_name,
         formatted_address: landmark.formatted_address,
         source: 'gazetteer'
+      };
+    }
+  }
+
+  // A stop called exactly like the place ("Yad Vashem") is more certain than any geocoder.
+  if (!resolved && classification.granularity === 'poi') {
+    const center = getCityFallbackCenter(classification.cityName);
+    const named = networkService.stopNamed(
+      trimmed,
+      (center ?? userLocation).lat,
+      (center ?? userLocation).lon,
+      center ? 20_000 : undefined
+    );
+    if (named) {
+      resolved = {
+        lat: named.lat,
+        lon: named.lon,
+        place_name: named.stop_name_he,
+        formatted_address: named.stop_name,
+        source: 'gtfs_db',
+        resolved_stop: named
       };
     }
   }
@@ -1133,13 +1166,7 @@ export async function resolveDestinationText(
   }
 
   if (!resolved) {
-    resolved = {
-      lat: userLocation.lat,
-      lon: userLocation.lon,
-      place_name: trimmed,
-      formatted_address: `${trimmed}, Israel`,
-      source: 'gazetteer'
-    };
+    throw new PlaceNotFoundError(trimmed);
   }
 
   // Attach granularity & nearest physical stop in walking radius (~450-500m, expanding to 1500m)

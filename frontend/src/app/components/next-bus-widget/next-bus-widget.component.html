@@ -80,6 +80,12 @@
           <span class="skeleton short"></span>
         </section>
       }
+      @case ('no-place') {
+        <section class="card message" role="alert">
+          <h2>{{ t().noPlaceTitle }}</h2>
+          <p>{{ t().noPlaceText(destinationName()) }}</p>
+        </section>
+      }
       @case ('error') {
         <section class="card message" role="alert">
           <h2><nb-icon name="offline" /> {{ failure() === 'offline' ? t().offlineTitle : t().errorTitle }}</h2>

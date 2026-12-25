@@ -72,6 +72,41 @@ describe('networkService', () => {
     expect(networkService.transferArrival(second, NOW)).toBeNull();
   });
 
+  it('finds the fastest trip with two transfers, on buses that can really be caught', () => {
+    setNetworkForTests({
+      ...NETWORK,
+      routes: {
+        'a:0': ['1', 'to the station', [0, 1, 2]],
+        'b:0': ['480', 'express', [5, 3]],
+        'c:0': ['7', 'last part', [3, 4]],
+        'd:0': ['8', 'slower last part', [3, 4]]
+      }
+    });
+    setScheduleOverrideForTests(
+      new Map([
+        ['a:0', everyDay([490], [0, 5, 10])], // 08:10 - 08:20
+        ['b:0', everyDay([495, 510], [0, 20])], // 08:15 is missed, 08:30 - 08:50
+        ['c:0', everyDay([525, 540], [0, 5])], // 08:45 is missed, 09:00 - 09:05
+        ['d:0', everyDay([550], [0, 5])]
+      ])
+    );
+    const trip = networkService.twoTransferTrip(...at(0), ...at(4), 300, Infinity, NOW)!;
+    expect(trip).toMatchObject({
+      transfers_count: 2,
+      leg1_route_id: 'a',
+      xfer1_alight_stop_id: 'stop-102',
+      xfer1_board_stop_id: 'stop-105',
+      leg2_route_id: 'b',
+      xfer2_board_stop_id: 'stop-103',
+      leg3_route_id: 'c',
+      dest_stop_id: 'stop-104'
+    });
+    // It ends 65 minutes from now, so it does not beat a trip of 65 minutes.
+    expect(networkService.twoTransferTrip(...at(0), ...at(4), 300, 65, NOW)).toBeNull();
+    expect(networkService.twoTransferTrip(...at(0), ...at(4), 300, 66, NOW)).not.toBeNull();
+    expect(networkService.twoTransferTrip(...at(4), ...at(0), 300, Infinity, NOW)).toBeNull();
+  });
+
   it('finds a line by number with its letter variants but not longer numbers', () => {
     const lines = networkService.linesByNumber('20', ...at(2), 500).map((l) => l.line_number);
     expect(lines).toEqual(['20', '20א']);
@@ -81,6 +116,15 @@ describe('networkService', () => {
   it('lists lines that run in the coming hours before those that do not', () => {
     const lines = networkService.nearbyLines(...at(2), 300, 8, NOW).map((l) => l.line_number);
     expect(lines).toEqual(['10', '20', '20א']);
+  });
+
+  it('finds a place by its full name, not by one common word', () => {
+    expect(networkService.stopNamed('Central Station', ...at(0))?.stop_id).toBe('stop-102');
+    expect(networkService.stopNamed('platforms', ...at(0))?.stop_id).toBe('stop-105');
+    expect(networkService.stopNamed('Central', ...at(0))).toBeNull();
+    const words = networkService.stopsWithWords(['station', 'central'], ...at(4)).map((s) => s.stop_id);
+    expect(words.sort()).toEqual(['stop-102', 'stop-105']);
+    expect(networkService.stopsWithWords(['cent'], ...at(0))).toEqual([]);
   });
 
   it('finds stops by a part of the name in both languages', () => {

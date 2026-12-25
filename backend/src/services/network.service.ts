@@ -49,6 +49,8 @@ interface Network {
   patterns: Map<string, Pattern>;
   visits: Visit[][];
   grid: Map<string, number[]>;
+  /** Stops within a transfer walk, filled when first needed. */
+  transfers: Map<number, NearStop[]>;
 }
 
 interface NearStop {
@@ -63,6 +65,7 @@ interface NearVisit extends Visit {
 const CELL_DEG = 0.005;
 const WALK_METERS_PER_MIN = 75;
 const TRANSFER_MARGIN_MIN = 2;
+const TRANSFER_WALK_METERS = 300;
 const FALLBACK_MIN_PER_STOP = 1.5;
 /** Used to order trips that have no departure in the coming hours after those that do. */
 const NO_DEPARTURE_PENALTY_MIN = 10_000;
@@ -70,6 +73,8 @@ const MAX_DIRECT = 12;
 const MAX_TRANSFER_PAIRS_TIMED = 250;
 const MAX_TRANSFERS = 16;
 const MAX_TRANSFERS_PER_FIRST_LEG = 3;
+const MAX_END_WALK_METERS = 1100;
+const CITY_STATION_RADIUS = 1500;
 const HUB_NAME = /מרכזית|מסוף|רכבת|סבידור|חוף הכרמל/;
 const HUB_MIN_ROUTES = 8;
 
@@ -100,7 +105,7 @@ function index(file: NetworkFile): Network {
     patterns.set(key, pattern);
     stops.forEach((stop, at) => visits[stop].push({ pattern, at }));
   }
-  return { stops: file.stops, patterns, visits, grid };
+  return { stops: file.stops, patterns, visits, grid, transfers: new Map() };
 }
 
 function getNetwork(): Network | null {
@@ -170,6 +175,23 @@ function boardMinutes(pattern: Pattern, at: number, readyIn: number, now: Date):
   );
 }
 
+/** The stop where the earliest bus of the line can still be caught; the closest one if it is the same bus. */
+function bestBoarding(pattern: Pattern, boards: NearVisit[], now: Date): NearVisit {
+  const last = pattern.stops.length - 1;
+  let best = boards[0];
+  let earliest = Infinity;
+  for (const board of boards) {
+    if (board.at >= last) continue;
+    const eta = boardMinutes(pattern, board.at, board.meters / WALK_METERS_PER_MIN, now);
+    const end = eta === null ? Infinity : eta + rideMinutes(pattern, board.at, last);
+    if (end < earliest) {
+      best = board;
+      earliest = end;
+    }
+  }
+  return best;
+}
+
 function nearestVisit(net: Network, pattern: Pattern, lat: number, lon: number): NearVisit {
   let best: NearVisit = { pattern, at: 0, meters: Infinity };
   // Nobody boards at the last stop.
@@ -207,6 +229,113 @@ function asResolvedStop(net: Network, { stop, meters }: NearStop): ResolvedStopO
     routes_count: new Set(net.visits[stop].map((v) => v.pattern.shortName)).size,
     distance_meters: Math.round(meters)
   };
+}
+
+/** A bus ride of a found trip; stops are positions in `pattern.stops`. */
+interface Ride {
+  pattern: Pattern;
+  from: number;
+  to: number;
+}
+
+interface Label {
+  minutes: number;
+  /** Null when the stop is reached on foot from the start. */
+  ride: Ride | null;
+}
+
+/**
+ * Earliest arrival with exactly `maxRides` buses: in every round each line that passes a reached
+ * stop is followed once, always on the first bus that can be caught.
+ */
+function fastestRides(
+  net: Network,
+  starts: NearStop[],
+  ends: NearStop[],
+  maxRides: number,
+  before: number,
+  now: Date
+): Ride[] | null {
+  const nextBus = scheduleService.createDepartureLookup(now);
+  const best = new Map<number, number>();
+  const endWalk = new Map(ends.map(({ stop, meters }) => [stop, meters / WALK_METERS_PER_MIN]));
+  let limit = before;
+  let reached = new Map<number, Label>();
+  for (const { stop, meters } of starts) {
+    reached.set(stop, { minutes: meters / WALK_METERS_PER_MIN, ride: null });
+  }
+  const rounds = [reached];
+
+  for (let round = 1; round <= maxRides; round++) {
+    const firstVisit = new Map<Pattern, number>();
+    for (const stop of reached.keys()) {
+      for (const { pattern, at } of net.visits[stop]) {
+        if (at < (firstVisit.get(pattern) ?? pattern.stops.length - 1)) firstVisit.set(pattern, at);
+      }
+    }
+    const next = new Map<number, Label>();
+    const margin = round > 1 ? TRANSFER_MARGIN_MIN : 0;
+    for (const [pattern, first] of firstVisit) {
+      let from = -1;
+      let boarded = 0;
+      for (let at = first; at < pattern.stops.length; at++) {
+        const stop = pattern.stops[at];
+        const here = from < 0 ? Infinity : boarded + rideMinutes(pattern, from, at);
+        if (here < limit && here < (best.get(stop) ?? Infinity)) {
+          best.set(stop, here);
+          next.set(stop, { minutes: here, ride: { pattern, from, to: at } });
+          const end = endWalk.get(stop);
+          if (end !== undefined && round === maxRides) limit = Math.min(limit, here + end);
+        }
+        const label = reached.get(stop);
+        if (label && label.minutes + margin < here && at < pattern.stops.length - 1) {
+          const leaves = nextBus(pattern.routeId, pattern.directionId, at + 1, label.minutes + margin);
+          if (leaves !== null && leaves < here) {
+            from = at;
+            boarded = leaves;
+          }
+        }
+      }
+    }
+    if (round < maxRides) {
+      for (const [stop, label] of [...next]) {
+        for (const near of transferStops(net, stop)) {
+          const minutes = label.minutes + near.meters / WALK_METERS_PER_MIN;
+          if (minutes >= limit || minutes >= (best.get(near.stop) ?? Infinity)) continue;
+          best.set(near.stop, minutes);
+          next.set(near.stop, { minutes, ride: label.ride });
+        }
+      }
+    }
+    rounds.push(next);
+    reached = next;
+  }
+
+  let last: { stop: number; minutes: number } | null = null;
+  for (const [stop, walk] of endWalk) {
+    const label = rounds[maxRides].get(stop);
+    if (label && label.minutes + walk < Math.min(before, last?.minutes ?? Infinity)) {
+      last = { stop, minutes: label.minutes + walk };
+    }
+  }
+  if (!last) return null;
+  const rides: Ride[] = [];
+  let stop = last.stop;
+  for (let round = maxRides; round > 0; round--) {
+    const { ride } = rounds[round].get(stop)!;
+    rides.unshift(ride!);
+    stop = ride!.pattern.stops[ride!.from];
+  }
+  return rides;
+}
+
+function transferStops(net: Network, stop: number): NearStop[] {
+  let near = net.transfers.get(stop);
+  if (!near) {
+    near = stopsWithin(net, net.stops[stop][3], net.stops[stop][4], TRANSFER_WALK_METERS).filter((n) => n.stop !== stop);
+    net.transfers.set(stop, near);
+  }
+  return near;
 }
 
 interface TimedLeg {
@@ -259,6 +388,145 @@ export const networkService = {
     return null;
   },
 
+  /** The busiest station near the city centre: where a trip "to the city" ends. */
+  cityStation(lat: number, lon: number): ResolvedStopOption | null {
+    const net = getNetwork();
+    if (!net) return null;
+    return (
+      stopsWithin(net, lat, lon, CITY_STATION_RADIUS)
+        .filter(({ stop }) => HUB_NAME.test(net.stops[stop][1]))
+        .map((s) => asResolvedStop(net, s))
+        .filter((s) => s.routes_count! >= HUB_MIN_ROUTES)
+        .sort((a, b) => b.routes_count! - a.routes_count!)[0] ?? null
+    );
+  },
+
+  /** The fastest trip with two transfers, if it ends earlier than `before` minutes from now. */
+  twoTransferTrip(
+    fromLat: number,
+    fromLon: number,
+    toLat: number,
+    toLon: number,
+    startRadius: number,
+    before = Infinity,
+    now = new Date()
+  ): TwoTransferTripMatch | null {
+    const net = getNetwork();
+    if (!net) return null;
+    const rides = fastestRides(
+      net,
+      stopsWithin(net, fromLat, fromLon, startRadius),
+      stopsWithin(net, toLat, toLon, MAX_END_WALK_METERS),
+      3,
+      before,
+      now
+    );
+    if (!rides || new Set(rides.map((r) => r.pattern.routeId)).size < 3) return null;
+    const [first, second, third] = rides;
+    const at = ({ pattern }: Ride, position: number) => stopFields(net, pattern.stops[position]);
+    const from = at(first, first.from);
+    const off1 = at(first, first.to);
+    const on2 = at(second, second.from);
+    const off2 = at(second, second.to);
+    const on3 = at(third, third.from);
+    const to = at(third, third.to);
+    return {
+      transfers_count: 2,
+      leg1_route_id: first.pattern.routeId,
+      leg1_route_short_name: first.pattern.shortName,
+      leg1_route_long_name: first.pattern.longName,
+      leg1_direction_id: first.pattern.directionId,
+      origin_stop_id: from.stop_id,
+      origin_stop_code: from.stop_code,
+      origin_stop_name: from.stop_name,
+      origin_stop_name_he: from.stop_name_he,
+      origin_stop_sequence: first.from + 1,
+      origin_lat: from.lat,
+      origin_lon: from.lon,
+      xfer1_alight_stop_id: off1.stop_id,
+      xfer1_alight_stop_code: off1.stop_code,
+      xfer1_alight_stop_name: off1.stop_name,
+      xfer1_alight_stop_name_he: off1.stop_name_he,
+      xfer1_alight_stop_sequence: first.to + 1,
+      xfer1_alight_lat: off1.lat,
+      xfer1_alight_lon: off1.lon,
+      leg1_stops_between: first.to - first.from,
+      xfer1_walk_meters: Math.round(haversineDistanceMeters(off1.lat, off1.lon, on2.lat, on2.lon)),
+      leg2_route_id: second.pattern.routeId,
+      leg2_route_short_name: second.pattern.shortName,
+      leg2_route_long_name: second.pattern.longName,
+      leg2_direction_id: second.pattern.directionId,
+      xfer1_board_stop_id: on2.stop_id,
+      xfer1_board_stop_code: on2.stop_code,
+      xfer1_board_stop_name: on2.stop_name,
+      xfer1_board_stop_name_he: on2.stop_name_he,
+      xfer1_board_stop_sequence: second.from + 1,
+      xfer1_board_lat: on2.lat,
+      xfer1_board_lon: on2.lon,
+      xfer2_alight_stop_id: off2.stop_id,
+      xfer2_alight_stop_code: off2.stop_code,
+      xfer2_alight_stop_name: off2.stop_name,
+      xfer2_alight_stop_name_he: off2.stop_name_he,
+      xfer2_alight_stop_sequence: second.to + 1,
+      xfer2_alight_lat: off2.lat,
+      xfer2_alight_lon: off2.lon,
+      leg2_stops_between: second.to - second.from,
+      xfer2_walk_meters: Math.round(haversineDistanceMeters(off2.lat, off2.lon, on3.lat, on3.lon)),
+      leg3_route_id: third.pattern.routeId,
+      leg3_route_short_name: third.pattern.shortName,
+      leg3_route_long_name: third.pattern.longName,
+      leg3_direction_id: third.pattern.directionId,
+      xfer2_board_stop_id: on3.stop_id,
+      xfer2_board_stop_code: on3.stop_code,
+      xfer2_board_stop_name: on3.stop_name,
+      xfer2_board_stop_name_he: on3.stop_name_he,
+      xfer2_board_stop_sequence: third.from + 1,
+      xfer2_board_lat: on3.lat,
+      xfer2_board_lon: on3.lon,
+      dest_stop_id: to.stop_id,
+      dest_stop_code: to.stop_code,
+      dest_stop_name: to.stop_name,
+      dest_stop_name_he: to.stop_name_he,
+      dest_stop_sequence: third.to + 1,
+      dest_lat: to.lat,
+      dest_lon: to.lon,
+      leg3_stops_between: third.to - third.from
+    };
+  },
+
+  /**
+   * The stop that is called exactly as the person wrote, anywhere in the country: the whole name
+   * goes before one side of a crossing, then the closest one.
+   */
+  stopNamed(text: string, lat: number, lon: number, radius = 500_000): ResolvedStopOption | null {
+    const net = getNetwork();
+    const wanted = text.trim().toLowerCase();
+    if (!net || wanted.length < 5) return null;
+    let side: NearStop | null = null;
+    for (const near of stopsWithin(net, lat, lon, radius)) {
+      const [, he, en] = net.stops[near.stop];
+      const names = [he, (en || '').toLowerCase()];
+      if (names.includes(wanted)) return asResolvedStop(net, near);
+      if (!side && names.some((name) => name.split('/').some((part) => part.trim() === wanted))) side = near;
+    }
+    return side && asResolvedStop(net, side);
+  },
+
+  /** Stops whose name has all the words, the closest first. */
+  stopsWithWords(words: string[], lat: number, lon: number, limit = 6): ResolvedStopOption[] {
+    const net = getNetwork();
+    const wanted = words.map((w) => w.toLowerCase());
+    if (!net || wanted.join('').length < 4) return [];
+    const has = (name: string): boolean => {
+      const parts = name.split(/[\s,/"'״׳()-]+/);
+      return wanted.every((w) => parts.includes(w));
+    };
+    return stopsWithin(net, lat, lon, 500_000)
+      .filter(({ stop }) => has(net.stops[stop][1]) || has((net.stops[stop][2] || '').toLowerCase()))
+      .slice(0, limit)
+      .map((s) => asResolvedStop(net, s));
+  },
+
   /** Stops around the point whose name contains the text, the busiest first. */
   stopsByName(text: string, lat: number, lon: number, radius: number, limit = 6): ResolvedStopOption[] {
     const net = getNetwork();
@@ -281,17 +549,6 @@ export const networkService = {
       [
         { routeId: m.leg1_route_id, directionId: m.leg1_direction_id, from: m.origin_stop_sequence, to: m.xfer_alight_stop_sequence, walkMeters: 0 },
         { routeId: m.leg2_route_id, directionId: m.leg2_direction_id, from: m.xfer_board_stop_sequence, to: m.dest_stop_sequence, walkMeters: m.transfer_walk_meters_actual }
-      ],
-      now
-    );
-  },
-
-  twoTransferArrival(m: TwoTransferTripMatch, now = new Date()): number | null {
-    return arrivalMinutes(
-      [
-        { routeId: m.leg1_route_id, directionId: m.leg1_direction_id, from: m.origin_stop_sequence, to: m.xfer1_alight_stop_sequence, walkMeters: 0 },
-        { routeId: m.leg2_route_id, directionId: m.leg2_direction_id, from: m.xfer1_board_stop_sequence, to: m.xfer2_alight_stop_sequence!, walkMeters: m.xfer1_walk_meters },
-        { routeId: m.leg3_route_id!, directionId: m.leg3_direction_id!, from: m.xfer2_board_stop_sequence!, to: m.dest_stop_sequence, walkMeters: m.xfer2_walk_meters }
       ],
       now
     );
@@ -511,7 +768,7 @@ export const networkService = {
     const near = new Map<number, NearStop[]>();
     const pairs = new Map<Pattern, Map<Pattern, Pair>>();
     for (const [pattern, boards] of starts) {
-      const board = boards[0];
+      const board = bestBoarding(pattern, boards, now);
       // This bus already goes to the destination: no reason to leave it.
       if ((ends.get(pattern)?.[0].at ?? -1) > board.at) continue;
       const byNext = new Map<Pattern, Pair>();

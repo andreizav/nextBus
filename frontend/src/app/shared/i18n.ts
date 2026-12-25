@@ -107,6 +107,8 @@ const en = {
   fromStop: 'From the stop',
   newSearch: 'New search',
 
+  noPlaceTitle: "We don't know this place",
+  noPlaceText: (place: string) => `We could not find “${place}”. Check the spelling, or type a street and a city.`,
   noRouteTitle: 'No bus route found',
   noRouteText: (place: string) => `We found no bus from here to “${place}”. Try a nearby street or stop.`,
   routeToHub: 'Go to the nearest central stop',
@@ -227,6 +229,8 @@ const ru: Messages = {
   fromStop: 'От остановки',
   newSearch: 'Новый поиск',
 
+  noPlaceTitle: 'Такое место не найдено',
+  noPlaceText: (place) => `Мы не нашли «${place}». Проверьте написание или введите улицу и город.`,
   noRouteTitle: 'Автобус не найден',
   noRouteText: (place) => `Отсюда до «${place}» автобуса не нашлось. Попробуйте соседнюю улицу или остановку.`,
   routeToHub: 'Маршрут до ближайшей крупной остановки',
@@ -330,6 +334,8 @@ const uk: Messages = {
   fromStop: 'Від зупинки',
   newSearch: 'Новий пошук',
 
+  noPlaceTitle: 'Такого місця не знайдено',
+  noPlaceText: (place) => `Ми не знайшли «${place}». Перевірте написання або введіть вулицю й місто.`,
   noRouteTitle: 'Автобус не знайдено',
   noRouteText: (place) => `Звідси до «${place}» автобуса не знайшлося. Спробуйте сусідню вулицю або зупинку.`,
   routeToHub: 'Маршрут до найближчої великої зупинки',
@@ -432,6 +438,8 @@ const he: Messages = {
   fromStop: 'מהתחנה',
   newSearch: 'חיפוש חדש',
 
+  noPlaceTitle: 'לא מצאנו את המקום',
+  noPlaceText: (place) => `לא מצאנו את "${place}". בדקו את האיות או הקלידו רחוב ועיר.`,
   noRouteTitle: 'לא נמצא אוטובוס',
   noRouteText: (place) => `לא מצאנו אוטובוס מכאן אל "${place}". נסו רחוב או תחנה סמוכים.`,
   routeToHub: 'מסלול לתחנה המרכזית הקרובה',
@@ -532,6 +540,8 @@ const ar: Messages = {
   fromStop: 'من محطة',
   newSearch: 'بحث جديد',
 
+  noPlaceTitle: 'لم نجد هذا المكان',
+  noPlaceText: (place) => `لم نجد “${place}”. تحقق من الكتابة أو اكتب شارعًا ومدينة.`,
   noRouteTitle: 'لم نجد حافلة',
   noRouteText: (place) => `لم نجد حافلة من هنا إلى “${place}”. جرّب شارعًا أو محطة قريبة.`,
   routeToHub: 'المسار إلى أقرب محطة مركزية',

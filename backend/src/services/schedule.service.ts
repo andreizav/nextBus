@@ -148,6 +148,24 @@ function findFirstGreaterOrEqual(sorted: number[], minValue: number): number | u
   return ans >= 0 ? sorted[ans] : undefined;
 }
 
+/** Minutes from now until the first bus of the line leaves the stop, not earlier than `ready`. */
+export type DepartureLookup = (
+  routeId: string,
+  directionId: 0 | 1,
+  stopSequence: number,
+  ready: number
+) => number | null;
+
+/** The same answer as `getNextScheduledDeparture`, for the thousands of questions of one trip search. */
+export function createDepartureLookup(now: Date): DepartureLookup {
+  const schedules = getScheduleMap();
+  const clock = getIsraelLocalClock(now);
+  return (routeId, directionId, stopSequence, ready) => {
+    const entry = schedules.get(`${routeId}:${directionId}`);
+    return entry ? (findDeparture(entry, stopSequence, clock, ready)?.etaMinutes ?? null) : null;
+  };
+}
+
 export function getNextScheduledDeparture(
   routeId: string,
   directionId: 0 | 1,
@@ -157,12 +175,25 @@ export function getNextScheduledDeparture(
 ): ScheduledDepartureResult | null {
   const entry = getScheduleMap().get(`${routeId}:${directionId}`);
   if (!entry) return null;
+  const found = findDeparture(entry, stopSequence, getIsraelLocalClock(now), minWaitMinutes);
+  return (
+    found && {
+      ...found,
+      scheduledTimeHHMM: formatIsraelHHMM(new Date(now.getTime() + found.etaMinutes * 60_000))
+    }
+  );
+}
 
+function findDeparture(
+  entry: CompactRouteSchedule,
+  stopSequence: number,
+  { dayOfWeek, minutesSinceMidnight: localMin }: ReturnType<typeof getIsraelLocalClock>,
+  minWaitMinutes: number
+): Omit<ScheduledDepartureResult, 'scheduledTimeHHMM'> | null {
   const offsets = entry.o ?? [];
   const stopIdx = offsets.length > 0 ? Math.min(offsets.length - 1, Math.max(0, stopSequence - 1)) : -1;
   const stopOffsetMin = stopIdx >= 0 ? Math.max(0, offsets[stopIdx] ?? 0) : 0;
 
-  const { dayOfWeek, minutesSinceMidnight: localMin } = getIsraelLocalClock(now);
   const minOffset = Math.max(0, Math.ceil(minWaitMinutes));
   const targetMin = localMin + minOffset;
 
@@ -180,7 +211,6 @@ export function getNextScheduledDeparture(
       if (etaMinutes <= MAX_SCHEDULE_LOOKAHEAD_MINUTES) {
         return {
           etaMinutes,
-          scheduledTimeHHMM: formatIsraelHHMM(new Date(now.getTime() + etaMinutes * 60_000)),
           stopOffsetMin,
           originDepartureMin: overnightDep
         };
@@ -196,7 +226,6 @@ export function getNextScheduledDeparture(
     if (etaMinutes <= MAX_SCHEDULE_LOOKAHEAD_MINUTES) {
       return {
         etaMinutes,
-        scheduledTimeHHMM: formatIsraelHHMM(new Date(now.getTime() + etaMinutes * 60_000)),
         stopOffsetMin,
         originDepartureMin: todayDep
       };
@@ -212,7 +241,6 @@ export function getNextScheduledDeparture(
     if (etaMinutes <= MAX_SCHEDULE_LOOKAHEAD_MINUTES) {
       return {
         etaMinutes,
-        scheduledTimeHHMM: formatIsraelHHMM(new Date(now.getTime() + etaMinutes * 60_000)),
         stopOffsetMin,
         originDepartureMin: tomorrowDep
       };
@@ -299,6 +327,7 @@ export function getLoadedScheduleCount(): number {
 export const scheduleService = {
   getIsraelLocalClock,
   getNextScheduledDeparture,
+  createDepartureLookup,
   getNextServiceDeparture,
   getScheduledRideDuration,
   getLoadedScheduleCount,

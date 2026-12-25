@@ -8,6 +8,7 @@ import zlib from 'node:zlib';
 import { z } from 'zod';
 import { handleMcpPostRequest } from './mcp/server.js';
 import { getLiveBusStatus } from './services/bus-status.service.js';
+import { PlaceNotFoundError } from './services/geocoding.service.js';
 import { dispatchSearchIntent } from './services/intent-router.service.js';
 import { redisService } from './services/redis.service.js';
 import { generateStaticStreetMapSvg } from './services/static-map.service.js';
@@ -221,6 +222,10 @@ app.post('/api/search-routes', async (req: Request, res: Response) => {
       ...(user_id ? { user_id } : {})
     });
   } catch (error) {
+    if (error instanceof PlaceNotFoundError) {
+      res.status(404).json({ error: 'place_not_found', query: error.query });
+      return;
+    }
     console.error('[REST] /api/search-routes error:', error);
     res.status(500).json({ error: 'Failed to search A-to-B routes' });
   }
