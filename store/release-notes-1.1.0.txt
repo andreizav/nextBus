@@ -1,0 +1,18 @@
+<iw-IL>
+• עיצוב חדש ופשוט: אוטובוסים בסביבה ומסלול צעד אחר צעד.
+• מסלולים מהירים יותר עם החלפות בכל הארץ.
+• רק זמנים אמיתיים: מיקום האוטובוס או לוח הזמנים הרשמי.
+• קישורים למקורות המידע הרשמיים.
+</iw-IL>
+<ru-RU>
+• Новый простой вид: автобусы рядом и маршрут по шагам.
+• Более быстрые маршруты с пересадками по всей стране.
+• Только настоящее время: положение автобуса или официальное расписание.
+• Ссылки на официальные источники.
+</ru-RU>
+<en-US>
+• New simple design: buses near you and trips step by step.
+• Faster trips with transfers all over the country.
+• Only real times: the position of the bus or the official timetable.
+• Links to the official sources.
+</en-US>

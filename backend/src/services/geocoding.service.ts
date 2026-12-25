@@ -1052,7 +1052,11 @@ export async function resolveDestinationText(
 
   // Layer 3: Multi-variant External Geocoding (Google -> Nominatim -> Photon) + GTFS POI Stop Search
   if (!resolved) {
-    const biasCoords = getCityFallbackCenter(classification.cityName) ?? userLocation;
+    // Outside services get only the rough area (about 1 km), as the privacy policy says.
+    const biasCoords = getCityFallbackCenter(classification.cityName) ?? {
+      lat: Number(userLocation.lat.toFixed(2)),
+      lon: Number(userLocation.lon.toFixed(2))
+    };
     const variants = buildGeocodeQueryVariants(trimmed, classification);
 
     if (apiKey && !apiKey.startsWith('your-')) {
