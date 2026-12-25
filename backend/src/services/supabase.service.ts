@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import pg from 'pg';
+import { networkService } from './network.service.js';
 import { haversineDistanceMeters } from './eta.service.js';
 import type {
   DirectRouteMatch,
@@ -275,6 +276,8 @@ function getFallbackStopsForDirection(directionId: 0 | 1): RouteStopCoord[] {
  * re-query them 3-4 times. In-flight promises are shared so concurrent requests hit the DB once.
  */
 const TOPOLOGY_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+/** One urban area: a street with this name further away is another street. */
+const NEAR_STREET_METERS = 15_000;
 const NEARBY_GRID_STEP = 0.0015; // ~150 m
 const NEARBY_GRID_MARGIN_METERS = 120; // > half the cell diagonal
 const TOPOLOGY_CACHE_MAX_ENTRIES = 5000;
@@ -434,6 +437,8 @@ class SupabaseService {
     routeId?: string
   ): Promise<NearestStopRpcRow> {
     this.ensureInit();
+    const known = routeId ? null : networkService.nearestStopForLine(lineNum, userLat, userLon, preferredDirection);
+    if (known) return known;
 
     if (routeId) {
       const dirId: 0 | 1 = preferredDirection ?? 0;
@@ -578,6 +583,8 @@ class SupabaseService {
     directionId: 0 | 1,
     allowReverseFallback = true
   ): Promise<RouteStopCoord[]> {
+    const known = networkService.getDirectionStops(routeId, directionId);
+    if (known) return known;
     const stops = await this.stopCoordsCache.getOrLoad(
       `${routeId}:${directionId}:${allowReverseFallback ? 1 : 0}`,
       () => this.loadDirectionStopCoords(routeId, directionId, allowReverseFallback),
@@ -588,6 +595,8 @@ class SupabaseService {
   }
 
   private async getRouteMeta(routeId: string): Promise<{ short: string; long: string } | null> {
+    const known = networkService.getRoute(routeId);
+    if (known) return known;
     return this.routeMetaCache.getOrLoad(
       routeId,
       async () => {
@@ -819,6 +828,16 @@ class SupabaseService {
       radiiToTry = Array.from(new Set([Math.min(radiusMeters, 600), Math.max(radiusMeters, 750)]));
     } else {
       radiiToTry = Array.from(new Set([radiusMeters, Math.max(1100, radiusMeters)]));
+    }
+
+    if (networkService.isLoaded()) {
+      let found: DirectRouteMatch[] = [];
+      for (const radius of radiiToTry) {
+        found = networkService.directTrips(originLat, originLon, destLat, destLon, radius);
+        if (found.length >= 3) break;
+      }
+      // A tiny trip is worth a bus only when the stop is right at the destination.
+      return tripDist >= 300 ? found : found.filter((m) => m.stops_between <= 4);
     }
 
     const collected = new Map<string, DirectRouteMatch>();
@@ -1059,6 +1078,23 @@ class SupabaseService {
 
     const totalDistMeters = haversineDistanceMeters(originLat, originLon, destLat, destLon);
     const radiiToTry = Array.from(new Set([radiusMeters, Math.max(1100, radiusMeters)]));
+    if (networkService.isLoaded()) {
+      let fallback: TransferRouteMatch[] = [];
+      for (const radius of radiiToTry) {
+        const found = networkService.transferTrips(
+          originLat,
+          originLon,
+          destLat,
+          destLon,
+          radius,
+          transferWalkMeters
+        );
+        if (found.some((m) => networkService.transferArrival(m) !== null)) return found;
+        fallback = fallback.length ? fallback : found;
+      }
+      return fallback;
+    }
+
     const collected = new Map<string, TransferRouteMatch>();
     const distinctLeg1Routes = new Set<string>();
 
@@ -1171,6 +1207,13 @@ class SupabaseService {
     if (!cleanedLine) return [];
 
     const radiiToTry = [radiusMeters, Math.max(1500, radiusMeters * 2), 3500];
+    if (networkService.isLoaded()) {
+      for (const radius of radiiToTry) {
+        const found = networkService.linesByNumber(cleanedLine, userLat, userLon, radius);
+        if (found.length > 0) return found;
+      }
+      return [];
+    }
 
     for (const radius of radiiToTry) {
       if (this.client) {
@@ -1512,7 +1555,15 @@ class SupabaseService {
       }
     }
 
-    return Array.from(collected.values())
+    let options = Array.from(collected.values());
+    if (networkService.isLoaded()) {
+      const now = new Date();
+      options = options.map(({ score, row }) => ({
+        row,
+        score: networkService.twoTransferArrival(row, now) ?? 10_000 + score
+      }));
+    }
+    return options
       .sort((a, b) => a.score - b.score)
       .slice(0, 6)
       .map((item) => item.row);
@@ -1536,6 +1587,19 @@ class SupabaseService {
       radiusMeters,
       300
     );
+
+    // Lines that exist but do not run now must not hide a longer trip that does.
+    if (
+      networkService.isLoaded() &&
+      maxTransfers >= 2 &&
+      !singleTransfers.some((m) => networkService.transferArrival(m) !== null)
+    ) {
+      const now = new Date();
+      const running = (
+        await this.findTwoTransferTripsViaHubs(originLat, originLon, destLat, destLon, Math.max(radiusMeters, 800))
+      ).filter((m) => networkService.twoTransferArrival(m, now) !== null);
+      if (running.length > 0) return running;
+    }
 
     if (singleTransfers.length > 0) {
       return singleTransfers.map((m) => ({
@@ -1628,6 +1692,9 @@ class SupabaseService {
     radiusMeters = 600,
     maxLines = 8
   ): Promise<NearbyLineTerminusRow[]> {
+    if (networkService.isLoaded()) {
+      return networkService.nearbyLines(userLat, userLon, radiusMeters, maxLines);
+    }
     const cellLat = Math.round(userLat / NEARBY_GRID_STEP) * NEARBY_GRID_STEP;
     const cellLon = Math.round(userLon / NEARBY_GRID_STEP) * NEARBY_GRID_STEP;
     // Query the cell centre with a margin so every stop within `radiusMeters` of any point in
@@ -2124,6 +2191,14 @@ class SupabaseService {
     const stKeywords = this.resolveStreetKeywords(cleaned);
     const rpcStreet = stKeywords[0] ?? cleaned;
 
+    // Without a city in the query, a street near the person comes before its namesake far away.
+    if (!cityHint && nearLat !== undefined && nearLon !== undefined) {
+      for (const keyword of [...stKeywords, cleaned]) {
+        const near = networkService.stopsByName(keyword, nearLat, nearLon, NEAR_STREET_METERS);
+        if (near.length > 0) return near;
+      }
+    }
+
     if (this.client) {
       try {
         const { data, error } = await this.client.rpc('find_popular_stop_on_street', {
@@ -2264,6 +2339,9 @@ class SupabaseService {
   ): Promise<ResolvedStopOption[]> {
     this.ensureInit();
     const radii = Array.from(new Set([radiusMeters, Math.max(1200, radiusMeters)]));
+    if (networkService.isLoaded()) {
+      return networkService.stopsNear(lat, lon, radii.at(-1)!, 5);
+    }
 
     if (this.pgPool) {
       for (const radius of radii) {
@@ -2329,6 +2407,7 @@ class SupabaseService {
    */
   async findNearestConfirmedHub(lat: number, lon: number): Promise<UserStopInfo | null> {
     this.ensureInit();
+    if (networkService.isLoaded()) return networkService.nearestHub(lat, lon);
 
     if (this.pgPool) {
       try {
@@ -2402,6 +2481,7 @@ class SupabaseService {
     this.ensureInit();
     const cleaned = lineNum.trim();
     if (!cleaned) return null;
+    if (networkService.isLoaded()) return networkService.nearestStopForLine(cleaned, userLat, userLon);
 
     if (this.pgPool) {
       try {
@@ -2715,6 +2795,16 @@ class SupabaseService {
         console.warn('[Supabase] upsertUserRouteHistoryRow warning:', (err as Error).message);
       }
     }
+  }
+
+  /** Removes everything stored for an installation of the app. Throws when the database refuses. */
+  async deleteUserRouteHistory(userId: string): Promise<void> {
+    this.ensureInit();
+    if (this.client) {
+      const { error } = await this.client.from('user_route_history').delete().eq('user_id', userId);
+      if (error) throw new Error(error.message);
+    }
+    if (this.pgPool) await this.pgPool.query('DELETE FROM user_route_history WHERE user_id = $1', [userId]);
   }
 
   private mapUserHistoryRow(r: Record<string, unknown>): UserRouteHistoryRow {

@@ -906,8 +906,9 @@ export async function resolveDestinationText(
     throw new Error('Destination query cannot be empty');
   }
 
-  const queryHash = computeQueryHash(trimmed);
-  const cacheKey = `geo:cache:v3:${queryHash}`;
+  // The same street name means different places in different cities.
+  const area = classification.cityName ? '' : `:${userLocation.lat.toFixed(1)},${userLocation.lon.toFixed(1)}`;
+  const cacheKey = `geo:cache:v4:${computeQueryHash(trimmed)}${area}`;
 
   const cached = await redisService.getJson<GeocodedDestination>(cacheKey);
   if (cached) {

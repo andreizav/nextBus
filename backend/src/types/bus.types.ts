@@ -47,6 +47,7 @@ export interface TripLegBoardStop {
   stop_sequence?: number;
   eta_minutes: number;
   scheduled_time: string;
+  eta_source?: EtaSource;
   lat?: number;
   lon?: number;
 }
@@ -157,8 +158,8 @@ export interface UserStopInfo {
   distance_meters?: number;
 }
 
-/** 'estimated' = no live GPS and no GTFS timetable: heuristic guess, never a real schedule. */
-export type EtaSource = 'realtime' | 'scheduled' | 'estimated';
+/** An arrival time always comes from live GPS or from the official timetable, never from a guess. */
+export type EtaSource = 'realtime' | 'scheduled';
 
 export interface VehicleTelemetry {
   vehicle_id: string;
@@ -358,6 +359,8 @@ export interface LocalLineSuggestion {
   /** Undefined when no live vehicle data is available yet. */
   eta_minutes?: number;
   eta_is_realtime?: boolean;
+  /** ISO time of the next timetabled bus when none comes in the next hours. */
+  next_departure_at?: string;
   eta_source?: EtaSource;
 }
 
@@ -396,7 +399,17 @@ export interface RoutingNotice {
   nearest_confirmed_hub?: UserStopInfo;
 }
 
+export interface NoServiceInfo {
+  /** ISO time of the next timetabled bus, absent when the timetable has none for a week. */
+  next_departure_at?: string;
+  line_number?: string;
+  stop_name?: string;
+  stop_name_he?: string;
+}
+
 export interface LiveBusStatusResponse {
+  /** No live bus and nothing in the timetable for the next hours; says when service resumes. */
+  no_service_now?: NoServiceInfo;
   user_id?: string;
   entry_context?: EntryContext;
   intent_type?: IntentType;

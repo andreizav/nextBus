@@ -14,6 +14,7 @@ import { generateStaticStreetMapSvg } from './services/static-map.service.js';
 import { supabaseService } from './services/supabase.service.js';
 import { planBestBusesToDestination } from './services/trip-planner.service.js';
 import {
+  deleteUserHistory,
   getLocalStopSuggestions,
   getReturningRoutesForLocation,
   recordSearchResultForUser
@@ -114,18 +115,22 @@ app.get('/.well-known/assetlinks.json', (_req: Request, res: Response) => {
 // 2b. Progressive Web App (PWA) Manifest for standalone & TWA installability
 app.get('/manifest.webmanifest', (_req: Request, res: Response) => {
   res.type('application/manifest+json').json({
-    name: 'nextBus — Live Israeli Transit',
+    id: '/',
+    name: 'nextBus',
     short_name: 'nextBus',
-    description: 'Real-time Israeli bus arrival tracker, trip planner, and live map.',
+    description:
+      'Bus times, trips with transfers and a live map for Israel. Independent app, not affiliated with any government body.',
     start_url: '/?entry_context=standalone',
     scope: '/',
     display: 'standalone',
-    orientation: 'portrait',
+    orientation: 'any',
     background_color: '#181e24',
-    theme_color: '#181e24',
-    lang: 'he',
+    theme_color: '#f3f5f8',
+    lang: 'en',
     dir: 'auto',
     icons: [
+      { src: '/assets/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: '/assets/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
       {
         src: '/assets/icon.svg',
         sizes: 'any',
@@ -255,6 +260,22 @@ app.get('/api/local-suggestions', async (req: Request, res: Response) => {
   } catch (error) {
     console.error('[REST] /api/local-suggestions error:', error);
     res.status(500).json({ error: 'Failed to load local stop suggestions' });
+  }
+});
+
+// 4.2 The passenger removes their recent trips from the server
+app.delete('/api/history', async (req: Request, res: Response) => {
+  const userId = String(req.query.user_id ?? '').trim();
+  if (!userId || userId.length > 128) {
+    res.status(400).json({ error: 'user_id is required' });
+    return;
+  }
+  try {
+    await deleteUserHistory(userId);
+    res.status(204).end();
+  } catch (error) {
+    console.error('[REST] /api/history error:', error);
+    res.status(500).json({ error: 'Failed to delete history' });
   }
 });
 

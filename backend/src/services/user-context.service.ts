@@ -80,7 +80,7 @@ async function computeLiveEtaForRoute(params: {
   stopLon: number;
   stopSequence?: number;
   originStopId?: string | null;
-}): Promise<{ etaMinutes: number | undefined; etaIsRealtime: boolean; etaSource?: EtaSource }> {
+}): Promise<{ etaMinutes: number | undefined; etaIsRealtime: boolean; etaSource?: EtaSource; nextDepartureAt?: string }> {
   const { routeId, directionId, stopLat, stopLon, stopSequence, originStopId } = params;
   const [, cached] = await Promise.all([
     redisService.touchActiveRoute(routeId, directionId),
@@ -142,7 +142,11 @@ async function computeLiveEtaForRoute(params: {
     };
   }
 
-  return { etaMinutes: undefined, etaIsRealtime: false };
+  return {
+    etaMinutes: undefined,
+    etaIsRealtime: false,
+    nextDepartureAt: scheduleService.getNextServiceDeparture(routeId, directionId, targetSeq)?.departureAt
+  };
 }
 
 /**
@@ -281,6 +285,11 @@ export async function recordSearchResultForUser(
       directionId: route.direction_id
     });
   }
+}
+
+export async function deleteUserHistory(userId: string): Promise<void> {
+  await supabaseService.deleteUserRouteHistory(userId);
+  await redisService.setJson(userHistoryRedisKey(userId), [], 1);
 }
 
 /**
@@ -432,7 +441,8 @@ export async function getLocalStopSuggestions(
         ...row,
         eta_minutes: etaResult.etaMinutes,
         eta_is_realtime: etaResult.etaIsRealtime,
-        ...(etaResult.etaSource ? { eta_source: etaResult.etaSource } : {})
+        ...(etaResult.etaSource ? { eta_source: etaResult.etaSource } : {}),
+        ...(etaResult.nextDepartureAt ? { next_departure_at: etaResult.nextDepartureAt } : {})
       };
     })
   );

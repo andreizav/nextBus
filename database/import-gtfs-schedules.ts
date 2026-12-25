@@ -15,6 +15,7 @@ dotenv.config({ path: path.resolve(__dirname, '../.env') });
 const MOT_GTFS_ZIP_URL = 'https://gtfs.mot.gov.il/gtfsfiles/israel-public-transportation.zip';
 const DEFAULT_GTFS_DIR = '/tmp/nextbus-gtfs-inspect';
 const OUTPUT_GZ_PATH = path.resolve(__dirname, '../backend/data/gtfs-schedules.json.gz');
+const NETWORK_GZ_PATH = path.resolve(__dirname, '../backend/data/gtfs-network.json.gz');
 
 const LEGACY_LINE_REF_ALIASES: Record<string, [string, string]> = {
   'stride-10049': ['19632', '19631'],
@@ -33,6 +34,14 @@ export interface CompactRouteSchedule {
   f: number[];
   s: number[];
   o: number[];
+}
+
+/** Stops and stop order of every scheduled route, aligned with the offsets in the schedule file. */
+export interface CompactNetwork {
+  /** [code, Hebrew name, English name or 0, lat, lon] */
+  stops: Array<[string, string, string | 0, number, number]>;
+  /** `<route_id>:<direction>` -> [short name, long name, indexes into `stops`] */
+  routes: Record<string, [string, string, number[]]>;
 }
 
 interface ParsedRouteCandidate {
@@ -211,12 +220,14 @@ async function importSchedulesFromDir(gtfsDir: string): Promise<{
   generatedAt: string;
   feedWeek: { sun: string; wed: string; fri: string; sat: string };
   schedules: Record<string, CompactRouteSchedule>;
+  network: CompactNetwork;
 }> {
   const routesFile = path.join(gtfsDir, 'routes.txt');
   const stopsFile = path.join(gtfsDir, 'stops.txt');
   const tripsFile = path.join(gtfsDir, 'trips.txt');
   const stopTimesFile = path.join(gtfsDir, 'stop_times.txt');
   const calendarFile = path.join(gtfsDir, 'calendar.txt');
+  const translationsFile = path.join(gtfsDir, 'translations.txt');
   const zipPath = path.join(gtfsDir, 'gtfs.zip');
 
   if (!fs.existsSync(calendarFile) && fs.existsSync(zipPath)) {
@@ -224,7 +235,11 @@ async function importSchedulesFromDir(gtfsDir: string): Promise<{
     execFileSync('unzip', ['-o', '-q', zipPath, 'calendar.txt', '-d', gtfsDir]);
   }
 
-  for (const f of [routesFile, stopsFile, tripsFile, stopTimesFile, calendarFile]) {
+  if (!fs.existsSync(translationsFile) && fs.existsSync(zipPath)) {
+    execFileSync('unzip', ['-o', '-q', zipPath, 'translations.txt', '-d', gtfsDir]);
+  }
+
+  for (const f of [routesFile, stopsFile, tripsFile, stopTimesFile, calendarFile, translationsFile]) {
     if (!fs.existsSync(f)) {
       throw new Error(`Missing required GTFS file: ${f}`);
     }
@@ -238,11 +253,27 @@ async function importSchedulesFromDir(gtfsDir: string): Promise<{
 
   // Map raw stop_id -> normalized `stop-<code>` (matching import-full-gtfs.ts adjacent dedupe)
   const rawStopToNormalized = new Map<string, string>();
+  const englishNames = new Map<string, string>();
+  await readGtfsCsv(translationsFile, (row) => {
+    if (row.lang === 'EN' && row.translation?.trim()) {
+      englishNames.set(row.trans_id.trim(), row.translation.trim());
+    }
+  });
+  const stopRows = new Map<string, CompactNetwork['stops'][number]>();
   await readGtfsCsv(stopsFile, (row) => {
     const rawId = row.stop_id?.trim();
     if (!rawId) return;
     const stopCode = row.stop_code?.trim() || rawId;
-    rawStopToNormalized.set(rawId, rawId.startsWith('stop-') ? rawId : `stop-${stopCode}`);
+    const normalizedId = rawId.startsWith('stop-') ? rawId : `stop-${stopCode}`;
+    rawStopToNormalized.set(rawId, normalizedId);
+    const name = row.stop_name.trim();
+    stopRows.set(normalizedId, [
+      stopCode,
+      name,
+      englishNames.get(name) ?? 0,
+      Number(Number(row.stop_lat).toFixed(6)),
+      Number(Number(row.stop_lon).toFixed(6))
+    ]);
   });
 
   // Match exact route grouping logic from import-full-gtfs.ts
@@ -403,7 +434,19 @@ async function importSchedulesFromDir(gtfsDir: string): Promise<{
   }
 
   const schedules: Record<string, CompactRouteSchedule> = {};
-  for (const mapped of rawToDb.values()) {
+  const network: CompactNetwork = { stops: [], routes: {} };
+  const stopIndexes = new Map<string, number>();
+  const stopIndex = (stopId: string): number => {
+    let index = stopIndexes.get(stopId);
+    if (index === undefined) {
+      const row = stopRows.get(stopId);
+      if (!row) throw new Error(`Stop ${stopId} is in stop_times.txt but not in stops.txt`);
+      index = network.stops.push(row) - 1;
+      stopIndexes.set(stopId, index);
+    }
+    return index;
+  };
+  for (const [rawRouteId, mapped] of rawToDb) {
     const buckets = depBuckets.get(mapped.dbKey);
     if (!buckets) continue;
 
@@ -417,11 +460,13 @@ async function importSchedulesFromDir(gtfsDir: string): Promise<{
     ss.sort((a, b) => a.seq - b.seq);
     const baseMin = ss[0]?.depMin ?? 0;
     const offsets: number[] = [];
+    const pattern: number[] = [];
     let prevStop: string | null = null;
     for (const item of ss) {
       if (item.stopId === prevStop) continue;
       prevStop = item.stopId;
       offsets.push(Math.max(0, item.depMin - baseMin));
+      pattern.push(stopIndex(item.stopId));
     }
 
     const compact: CompactRouteSchedule = { w, f, s, o: offsets };
@@ -429,6 +474,8 @@ async function importSchedulesFromDir(gtfsDir: string): Promise<{
       compact.u = u;
     }
     schedules[mapped.dbKey] = compact;
+    const { shortName, longName } = routeCandidates.get(rawRouteId)!;
+    network.routes[mapped.dbKey] = [shortName, longName, pattern];
   }
 
   for (const [aliasRouteId, [rawDir0, rawDir1]] of Object.entries(LEGACY_LINE_REF_ALIASES)) {
@@ -449,7 +496,8 @@ async function importSchedulesFromDir(gtfsDir: string): Promise<{
   return {
     generatedAt: new Date().toISOString(),
     feedWeek,
-    schedules
+    schedules,
+    network
   };
 }
 
@@ -548,7 +596,7 @@ async function main(): Promise<void> {
     const res = await fetch(MOT_GTFS_ZIP_URL, { signal: AbortSignal.timeout(180_000) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     fs.writeFileSync(zipPath, Buffer.from(await res.arrayBuffer()));
-    execFileSync('unzip', ['-o', '-q', zipPath, 'routes.txt', 'stops.txt', 'trips.txt', 'calendar.txt', 'stop_times.txt', '-d', tmpDir]);
+    execFileSync('unzip', ['-o', '-q', zipPath, 'routes.txt', 'stops.txt', 'trips.txt', 'calendar.txt', 'stop_times.txt', 'translations.txt', '-d', tmpDir]);
     gtfsDir = tmpDir;
     tmpCleanup = tmpDir;
   }
@@ -567,6 +615,10 @@ async function main(): Promise<void> {
     fs.writeFileSync(OUTPUT_GZ_PATH, gzBuf);
     console.log(
       `[Schedule Importer] Wrote ${OUTPUT_GZ_PATH} (${Math.round(gzBuf.length / 1024)} KB gzipped, ${Math.round(jsonBuf.length / 1024)} KB raw)`
+    );
+    fs.writeFileSync(NETWORK_GZ_PATH, zlib.gzipSync(JSON.stringify(payload.network), { level: 9 }));
+    console.log(
+      `[Schedule Importer] Wrote ${NETWORK_GZ_PATH} (${payload.network.stops.length} stops, ${Object.keys(payload.network.routes).length} routes)`
     );
 
     await syncSchedulesToDatabases(payload.schedules);

@@ -1,9 +1,10 @@
+import { networkService } from './network.service.js';
 import {
+  buildScheduledBusInfo,
   buildTimelineWindow,
   calculateRoutePathDistanceMeters,
   calculateWalkMinutes,
   computeAspectCorrectedBbox,
-  estimateVehicleEta,
   haversineDistanceMeters,
   projectCoordinatesToBbox,
   selectCatchableVehicle
@@ -35,6 +36,7 @@ import type {
   TripLeg,
   TripOption,
   UserStopInfo,
+  NoServiceInfo,
   VehicleTelemetry
 } from '../types/bus.types.js';
 
@@ -309,6 +311,13 @@ export function rankTopBusOptions(
   }));
 }
 
+const MAX_EXTRA_TRIP_MINUTES = 60;
+
+function keepReasonableArrivals(options: RecommendedBusOption[]): Set<RecommendedBusOption> {
+  const best = Math.min(...options.map((o) => o.total_arrival_min));
+  return new Set(options.filter((o) => o.total_arrival_min <= best + MAX_EXTRA_TRIP_MINUTES));
+}
+
 /**
  * Selects Top-3 combined direct & transfer options within 600m sorted from closest
  * boarding stop ascending (with total_arrival_min as tie-breaker).
@@ -468,6 +477,7 @@ export function buildTripOptions(
           stop_sequence: opt.origin_stop.stop_sequence,
           eta_minutes: opt.eta_to_boarding_min,
           scheduled_time: boardTime,
+          eta_source: opt.bus.eta_source,
           lat: opt.origin_stop.lat,
           lon: opt.origin_stop.lon
         },
@@ -524,6 +534,7 @@ export function buildTripOptions(
         stop_sequence: opt.origin_stop.stop_sequence,
         eta_minutes: opt.eta_to_boarding_min,
         scheduled_time: boardTime,
+        eta_source: opt.bus.eta_source,
         lat: opt.origin_stop.lat,
         lon: opt.origin_stop.lon
       },
@@ -554,6 +565,7 @@ export function buildTripOptions(
         stop_sequence: sec.board_stop.stop_sequence,
         eta_minutes: sec.bus.eta_minutes,
         scheduled_time: xfer.next_bus_board_time,
+        eta_source: sec.bus.eta_source,
         lat: sec.board_stop.lat,
         lon: sec.board_stop.lon
       },
@@ -584,39 +596,6 @@ export function buildTripOptions(
   });
 }
 
-function synthesizeNextApproach(
-  allStops: RouteStopCoord[],
-  boardingStopSequence: number,
-  originLat: number,
-  originLon: number,
-  shortName: string,
-  directionId: 0 | 1
-): VehicleTelemetry {
-  const offsetStops = Math.max(
-    1,
-    Math.min(
-      Math.max(1, boardingStopSequence - 1),
-      (Number(shortName.replace(/\D/g, '')) % 3) + 1
-    )
-  );
-  const targetSeq = Math.max(1, boardingStopSequence - offsetStops);
-  const stop =
-    allStops.find((s) => s.stop_sequence === targetSeq) ??
-    allStops[Math.max(0, Math.min(allStops.length - 1, targetSeq - 1))];
-
-  return {
-    vehicle_id: `egged-${shortName}-next-${directionId}`,
-    lat: stop?.lat ?? originLat,
-    lon: stop?.lon ?? originLon,
-    bearing: directionId === 0 ? 95 : 275,
-    recorded_at_time: new Date().toISOString(),
-    current_stop_sequence: stop?.stop_sequence ?? targetSeq,
-    speed_kmh: shortName === '24' ? 28 : shortName === '11' || shortName === '37' ? 24 : 21,
-    last_updated_sec_ago: 0,
-    is_realtime: false
-  };
-}
-
 async function resolveRouteLiveState(
   routeId: string,
   directionId: 0 | 1,
@@ -640,6 +619,7 @@ async function resolveRouteLiveState(
  * `minEtaMinutes` is when the passenger can be at the stop (walk to the stop, or arrival at a
  * transfer hub + transfer walk): the first live vehicle arriving at/after it is preferred, so the
  * plan never relies on a bus that will have left before the passenger gets there.
+ * Returns null when neither live GPS nor the timetable has a bus: such a leg must not be offered.
  */
 function buildBusInfoForStop(
   allStops: RouteStopCoord[],
@@ -647,13 +627,12 @@ function buildBusInfoForStop(
   boardStopSeq: number,
   boardLat: number,
   boardLon: number,
-  shortName: string,
   directionId: 0 | 1,
-  minEtaMinutes = 0,
-  routeId = '',
-  now: Date = new Date()
-): { busInfo: NearestBusInfo; etaMinutes: number } {
-  const liveEstimate =
+  minEtaMinutes: number,
+  routeId: string,
+  now: Date
+): { busInfo: NearestBusInfo; etaMinutes: number } | null {
+  const live =
     cached?.source === 'stride'
       ? selectCatchableVehicle(
           cached.vehicles,
@@ -665,101 +644,39 @@ function buildBusInfoForStop(
         )
       : null;
 
-  let etaMinutes: number;
-  let etaSource: 'realtime' | 'scheduled' | 'estimated';
-  let isRealtime = false;
-  let chosenVehicle: VehicleTelemetry;
-  let routeDistanceMeters: number;
-  let stopsAway: number;
-
-  if (liveEstimate && liveEstimate.catchable) {
-    chosenVehicle = liveEstimate.vehicle;
-    isRealtime = chosenVehicle.is_realtime !== false;
-    etaSource = 'realtime';
-    etaMinutes = liveEstimate.etaMinutes;
-    routeDistanceMeters = liveEstimate.routeDistanceMeters;
-    stopsAway = liveEstimate.stopsAway;
-  } else {
-    const scheduled = routeId
-      ? scheduleService.getNextScheduledDeparture(
-          routeId,
-          directionId,
-          boardStopSeq,
-          now,
-          minEtaMinutes
-        )
+  if (!live?.catchable) {
+    const scheduled = scheduleService.getNextScheduledDeparture(
+      routeId,
+      directionId,
+      boardStopSeq,
+      now,
+      minEtaMinutes
+    );
+    return scheduled
+      ? {
+          busInfo: buildScheduledBusInfo(boardStopSeq, boardLat, boardLon, scheduled.etaMinutes),
+          etaMinutes: scheduled.etaMinutes
+        }
       : null;
-
-    if (scheduled) {
-      chosenVehicle = synthesizeNextApproach(
-        allStops,
-        boardStopSeq,
-        boardLat,
-        boardLon,
-        shortName,
-        directionId
-      );
-      const fallbackEstimate = estimateVehicleEta(
-        allStops,
-        chosenVehicle,
-        boardStopSeq,
-        boardLat,
-        boardLon
-      );
-      etaMinutes = scheduled.etaMinutes;
-      etaSource = 'scheduled';
-      isRealtime = false;
-      routeDistanceMeters = fallbackEstimate.routeDistanceMeters;
-      stopsAway = fallbackEstimate.stopsAway;
-    } else if (liveEstimate) {
-      chosenVehicle = liveEstimate.vehicle;
-      isRealtime = chosenVehicle.is_realtime !== false;
-      etaSource = 'realtime';
-      etaMinutes = liveEstimate.etaMinutes;
-      routeDistanceMeters = liveEstimate.routeDistanceMeters;
-      stopsAway = liveEstimate.stopsAway;
-    } else {
-      chosenVehicle = synthesizeNextApproach(
-        allStops,
-        boardStopSeq,
-        boardLat,
-        boardLon,
-        shortName,
-        directionId
-      );
-      const fallbackEstimate = estimateVehicleEta(
-        allStops,
-        chosenVehicle,
-        boardStopSeq,
-        boardLat,
-        boardLon
-      );
-      etaMinutes = fallbackEstimate.etaMinutes;
-      etaSource = 'estimated';
-      isRealtime = false;
-      routeDistanceMeters = fallbackEstimate.routeDistanceMeters;
-      stopsAway = fallbackEstimate.stopsAway;
-    }
   }
 
-  const matchedCurrentStop =
-    allStops.find((s) => s.stop_sequence === chosenVehicle.current_stop_sequence) ??
-    allStops[Math.max(0, Math.min(allStops.length - 1, chosenVehicle.current_stop_sequence - 1))];
-
+  const currentStop = allStops.find(
+    (stop) => stop.stop_sequence === live.vehicle.current_stop_sequence
+  );
   return {
     busInfo: {
-      ...chosenVehicle,
-      last_updated_sec_ago: chosenVehicle.last_updated_sec_ago ?? 0,
-      is_realtime: isRealtime,
-      eta_source: etaSource,
-      route_distance_meters: routeDistanceMeters,
-      stops_away: stopsAway,
-      eta_minutes: etaMinutes,
-      current_stop_code: matchedCurrentStop?.stop_code,
-      current_stop_name: matchedCurrentStop?.stop_name,
-      current_stop_name_he: matchedCurrentStop?.stop_name_he
+      ...live.vehicle,
+      last_updated_sec_ago: live.vehicle.last_updated_sec_ago ?? 0,
+      is_realtime: true,
+      eta_source: 'realtime',
+      route_distance_meters: live.routeDistanceMeters,
+      stops_away: live.stopsAway,
+      eta_minutes: live.etaMinutes,
+      current_stop_code: currentStop?.stop_code,
+      current_stop_name: currentStop?.stop_name,
+      current_stop_name_he: currentStop?.stop_name_he
     },
-    etaMinutes
+    etaMinutes: live.etaMinutes
   };
 }
 
@@ -853,7 +770,10 @@ export async function planBestBusesToDestination(
     destination.lat,
     destination.lon
   );
-  const cachedPair = await redisService.getCachedRoutePair<CachedRoutePairPayload>(pairCacheKey);
+  // Trips from the in-memory network depend on the time of day and cost nothing to find again.
+  const cachedPair = networkService.isLoaded()
+    ? null
+    : await redisService.getCachedRoutePair<CachedRoutePairPayload>(pairCacheKey);
 
   const directionStopsMap = new Map<string, RouteStopCoord[]>();
   if (cachedPair?.direction_stops_cache) {
@@ -1032,6 +952,27 @@ export async function planBestBusesToDestination(
 
   const now = new Date();
   const directCandidates: RecommendedBusOption[] = [];
+  // Routes that exist but have no bus now: remember when the first of them runs again.
+  let nextService: (NoServiceInfo & { minutes: number }) | null = null;
+  let connectionMissed = false;
+  const noteNextService = (
+    routeId: string,
+    directionId: 0 | 1,
+    stopSequence: number,
+    lineNumber: string,
+    stop: { stop_name: string; stop_name_he: string }
+  ): void => {
+    connectionMissed = true;
+    const next = scheduleService.getNextServiceDeparture(routeId, directionId, stopSequence, now);
+    if (next && (!nextService || next.minutesFromNow < nextService.minutes)) {
+      nextService = {
+        minutes: next.minutesFromNow,
+        next_departure_at: next.departureAt,
+        line_number: lineNumber,
+        ...stop
+      };
+    }
+  };
 
   for (const match of directMatches) {
     const allStops = await getDirectionStops(match.route_id, match.direction_id);
@@ -1069,18 +1010,25 @@ export async function planBestBusesToDestination(
       ) ?? undefined;
 
     const cached = stateCacheMap.get(`${match.route_id}:${match.direction_id}`) ?? null;
-    const { busInfo, etaMinutes } = buildBusInfoForStop(
+    const directBus = buildBusInfoForStop(
       allStops,
       cached,
       originSeq,
       originLat,
       originLon,
-      match.route_short_name,
       match.direction_id,
       walkToOriginMin,
       match.route_id,
       now
     );
+    if (!directBus) {
+      noteNextService(match.route_id, match.direction_id, originSeq, match.route_short_name, {
+        stop_name: originStopName,
+        stop_name_he: originStopNameHe
+      });
+      continue;
+    }
+    const { busInfo, etaMinutes } = directBus;
     const distM = calculateRoutePathDistanceMeters(
       allStops,
       originSeq,
@@ -1212,12 +1160,21 @@ export async function planBestBusesToDestination(
       originSeq,
       originLat,
       originLon,
-      match.leg1_route_short_name,
       match.leg1_direction_id,
       walkToOriginMin,
       match.leg1_route_id,
       now
     );
+    if (!leg1Bus) {
+      noteNextService(
+        match.leg1_route_id,
+        match.leg1_direction_id,
+        originSeq,
+        match.leg1_route_short_name,
+        { stop_name: originStopName, stop_name_he: originStopNameHe }
+      );
+      continue;
+    }
 
     const leg1DistM = calculateRoutePathDistanceMeters(
       leg1AllStops,
@@ -1274,12 +1231,15 @@ export async function planBestBusesToDestination(
       match.xfer_board_stop_sequence,
       match.xfer_board_lat,
       match.xfer_board_lon,
-      match.leg2_route_short_name,
       match.leg2_direction_id,
       passengerAtHubMin,
       match.leg2_route_id,
       now
     );
+    if (!leg2Bus) {
+      connectionMissed = true;
+      continue;
+    }
 
     const metrics = calculateTransferTripMetrics({
       etaToBoardingMin: leg1Board,
@@ -1463,12 +1423,21 @@ export async function planBestBusesToDestination(
         row.origin_stop_sequence,
         row.origin_lat,
         row.origin_lon,
-        row.leg1_route_short_name,
         leg1Dir,
         walkToOriginMin,
         row.leg1_route_id,
         now
       );
+      if (!leg1Bus) {
+        noteNextService(
+          row.leg1_route_id,
+          leg1Dir,
+          row.origin_stop_sequence,
+          row.leg1_route_short_name,
+          { stop_name: row.origin_stop_name, stop_name_he: row.origin_stop_name_he }
+        );
+        continue;
+      }
       const leg1Board = Math.max(leg1Bus.etaMinutes, walkToOriginMin);
 
       const leg1DistKm =
@@ -1510,16 +1479,16 @@ export async function planBestBusesToDestination(
         row.xfer1_board_stop_sequence,
         row.xfer1_board_lat,
         row.xfer1_board_lon,
-        row.leg2_route_short_name,
         leg2Dir,
         minBoard2Min,
         row.leg2_route_id,
         now
       );
-      const hasRealLeg2 = leg2Bus.etaMinutes >= minBoard2Min && leg2Bus.busInfo.eta_source !== 'estimated';
-      const wait1Min = hasRealLeg2
-        ? Math.max(walk1Min + 1, leg2Bus.etaMinutes - arriveHub1Min)
-        : Math.max(walk1Min + 1, 5);
+      if (!leg2Bus) {
+        connectionMissed = true;
+        continue;
+      }
+      const wait1Min = Math.max(walk1Min + 1, leg2Bus.etaMinutes - arriveHub1Min);
       const board2Min = arriveHub1Min + wait1Min;
 
       const leg2RideMin =
@@ -1544,16 +1513,16 @@ export async function planBestBusesToDestination(
         row.xfer2_board_stop_sequence ?? 1,
         row.xfer2_board_lat ?? row.dest_lat,
         row.xfer2_board_lon ?? row.dest_lon,
-        row.leg3_route_short_name,
         leg3Dir,
         minBoard3Min,
         row.leg3_route_id,
         now
       );
-      const hasRealLeg3 = leg3Bus.etaMinutes >= minBoard3Min && leg3Bus.busInfo.eta_source !== 'estimated';
-      const wait2Min = hasRealLeg3
-        ? Math.max(walk2Min + 1, leg3Bus.etaMinutes - arriveHub2Min)
-        : Math.max(walk2Min + 1, 6);
+      if (!leg3Bus) {
+        connectionMissed = true;
+        continue;
+      }
+      const wait2Min = Math.max(walk2Min + 1, leg3Bus.etaMinutes - arriveHub2Min);
       const board3Min = arriveHub2Min + wait2Min;
 
       const leg3RideMin =
@@ -1614,6 +1583,7 @@ export async function planBestBusesToDestination(
             stop_sequence: row.origin_stop_sequence,
             eta_minutes: leg1Board,
             scheduled_time: board1Time,
+            eta_source: leg1Bus.busInfo.eta_source,
             lat: row.origin_lat,
             lon: row.origin_lon
           },
@@ -1647,6 +1617,7 @@ export async function planBestBusesToDestination(
             stop_sequence: row.xfer1_board_stop_sequence,
             eta_minutes: leg2Bus.etaMinutes,
             scheduled_time: board2Time,
+            eta_source: leg2Bus.busInfo.eta_source,
             lat: row.xfer1_board_lat,
             lon: row.xfer1_board_lon
           },
@@ -1682,6 +1653,7 @@ export async function planBestBusesToDestination(
             stop_sequence: row.xfer2_board_stop_sequence ?? 1,
             eta_minutes: leg3Bus.etaMinutes,
             scheduled_time: board3Time,
+            eta_source: leg3Bus.busInfo.eta_source,
             lat: row.xfer2_board_lat ?? row.xfer2_alight_lat ?? row.dest_lat,
             lon: row.xfer2_board_lon ?? row.xfer2_alight_lon ?? row.dest_lon
           },
@@ -1905,7 +1877,15 @@ export async function planBestBusesToDestination(
       ? rawTransferPool.filter((t) => t.total_arrival_min <= bestDirectArrival + 12)
       : rawTransferPool;
 
-  const selectedOptions = selectTop3MixedOptions(directCandidates, transferPool, 3);
+  // A bus in five hours is not an alternative to a trip that ends in half an hour.
+  const reasonable = keepReasonableArrivals([...directCandidates, ...transferPool]);
+  const selectedOptions = selectTop3MixedOptions(
+    directCandidates.filter((o) => reasonable.has(o)),
+    transferPool.filter((o) => reasonable.has(o)),
+    3
+  )
+    .sort((a, b) => a.total_arrival_min - b.total_arrival_min)
+    .map((option, i) => ({ ...option, rank: (i + 1) as 1 | 2 | 3 }));
   const best = selectedOptions[0] ?? selectBestSingleOption(directCandidates, transferCandidates);
 
   if (
@@ -1946,7 +1926,11 @@ export async function planBestBusesToDestination(
   let noVerifiedRoute = false;
   let routingNotice: RoutingNotice | undefined;
   let fallbackHub: UserStopInfo | null = null;
-  if (recommendedOptions.length === 0) {
+  let noServiceNow: NoServiceInfo | undefined;
+  if (recommendedOptions.length === 0 && connectionMissed) {
+    const { minutes: _minutes, ...info } = (nextService ?? {}) as NoServiceInfo & { minutes?: number };
+    noServiceNow = info;
+  } else if (recommendedOptions.length === 0) {
     noVerifiedRoute = true;
     fallbackHub =
       (await supabaseService.findNearestConfirmedHub(userLocation.lat, userLocation.lon)) ??
@@ -2015,6 +1999,7 @@ export async function planBestBusesToDestination(
     entry_context: entryContext,
     intent_type: 'TRIP_PLANNER',
     ...(noVerifiedRoute ? { no_verified_route: true, routing_notice: routingNotice } : {}),
+    ...(noServiceNow ? { no_service_now: noServiceNow } : {}),
     trip_options: tripOptions,
     render_mode: 'interactive',
     updated_at: now.toISOString(),

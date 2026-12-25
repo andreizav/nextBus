@@ -1,0 +1,198 @@
+<header>
+  @if (active() && !embedded()) {
+    <button type="button" class="icon-btn" (click)="back()" [attr.aria-label]="t().back">
+      <nb-icon name="back" />
+    </button>
+  }
+  <h1 dir="ltr">nextBus</h1>
+  <label class="lang">
+    <span class="sr-only">{{ t().language }}</span>
+    <select #picker (change)="selectLang(picker.value)">
+      @for (item of langs; track item.code) {
+        <option [value]="item.code" [selected]="item.code === lang()">{{ item.name }}</option>
+      }
+    </select>
+  </label>
+</header>
+
+<main>
+  @if (!embedded()) {
+    <nb-search-bar [lang]="lang()" [busy]="busy()" [value]="label()" (searchSubmitted)="search($event)" />
+  }
+
+  @if (!active()) {
+    @if (nearbyFailure(); as problem) {
+      <section class="card message" role="alert">
+        <h2><nb-icon name="offline" /> {{ problem === 'offline' ? t().offlineTitle : t().errorTitle }}</h2>
+        <p>{{ problem === 'offline' ? t().offlineText : t().errorText }}</p>
+        <button type="button" class="btn primary" (click)="loadNearby()">{{ t().retry }}</button>
+      </section>
+    }
+    @if (!nearbyFailure() || lines().length) {
+      <nb-home-view
+        [lang]="lang()"
+        [recent]="recent()"
+        [lines]="lines()"
+        [loading]="nearbyLoading()"
+        [locationDenied]="locationDenied()"
+        (selectLine)="openLine($event)"
+        (selectRecent)="openRecent($event)"
+        (requestLocation)="requestLocation()"
+        (clearRecent)="clearRecent()"
+      />
+    }
+  } @else {
+    @if (originAssumed() && view() !== 'error') {
+      <p class="card note">
+        <span>{{ t().assumedOrigin }}</span>
+        <button type="button" class="btn" (click)="requestLocation()">{{ t().allowLocation }}</button>
+      </p>
+    }
+    @if (refreshFailed()) {
+      <p class="card note" role="status"><nb-icon name="offline" /> {{ t().offlineText }}</p>
+    }
+
+    @if (hasMap() || canReverse()) {
+      <div class="tools">
+        @if (hasMap()) {
+          <div class="tabs" role="tablist">
+            <button type="button" role="tab" [attr.aria-selected]="tab() === 'route'" (click)="tab.set('route')">
+              <nb-icon name="route" /> {{ t().tabRoute }}
+            </button>
+            <button type="button" role="tab" [attr.aria-selected]="tab() === 'map'" (click)="tab.set('map')">
+              <nb-icon name="map" /> {{ t().tabMap }}
+            </button>
+          </div>
+        }
+        @if (canReverse()) {
+          <button type="button" class="btn" (click)="reverse()"><nb-icon name="swap" /> {{ t().reverse }}</button>
+        }
+      </div>
+    }
+
+    @switch (view()) {
+      @case ('loading') {
+        <section class="card loading" aria-busy="true" role="status">
+          <span class="sr-only">{{ t().loading }}</span>
+          <span class="skeleton title"></span>
+          <span class="skeleton"></span>
+          <span class="skeleton"></span>
+          <span class="skeleton short"></span>
+        </section>
+      }
+      @case ('error') {
+        <section class="card message" role="alert">
+          <h2><nb-icon name="offline" /> {{ failure() === 'offline' ? t().offlineTitle : t().errorTitle }}</h2>
+          <p>{{ failure() === 'offline' ? t().offlineText : t().errorText }}</p>
+          <button type="button" class="btn primary" (click)="retry()">{{ t().retry }}</button>
+        </section>
+      }
+      @case ('confirm') {
+        @if (mismatch(); as m) {
+          <section class="card message">
+            <h2>{{ t().mismatchTitle }}</h2>
+            <dl>
+              <dt>{{ t().mismatchHere }}</dt>
+              <dd><bdi>{{ m.here }}</bdi></dd>
+              <dt>{{ t().mismatchAsked }}</dt>
+              <dd><bdi>{{ m.asked }}</bdi> · {{ m.distance }}</dd>
+            </dl>
+            <div class="actions">
+              <button type="button" class="btn primary" (click)="confirmOrigin()">{{ t().mismatchConfirm }}</button>
+              <button type="button" class="btn" (click)="useMyPlace()">{{ t().mismatchCurrent }}</button>
+            </div>
+          </section>
+        }
+      }
+      @case ('no-service') {
+        <section class="card message">
+          <h2><nb-icon name="moon" /> {{ t().noServiceTitle }}</h2>
+          @if (serviceInfo(); as info) {
+            <p class="strong">{{ info.text }}</p>
+            @if (info.stop) {
+              <p class="muted">{{ t().fromStop }} <bdi>{{ info.stop }}</bdi></p>
+            }
+          }
+        </section>
+      }
+      @case ('no-route') {
+        <section class="card message">
+          <h2>{{ t().noRouteTitle }}</h2>
+          <p>{{ t().noRouteText(destinationName()) }}</p>
+          @if (state()?.routing_notice?.nearest_confirmed_hub; as hub) {
+            <button type="button" class="btn primary" (click)="goToHub(hub)">
+              <nb-icon name="route" /> {{ t().routeToHub }}
+            </button>
+          }
+        </section>
+      }
+      @default {
+        @if (tab() === 'map') {
+          @defer {
+            <nb-map-view [state]="mapState()" [lang]="lang()" [selectedKey]="selectedKey()" />
+          } @placeholder {
+            <div class="skeleton map-place"></div>
+          } @error {
+            <p class="card note">{{ t().offlineText }}</p>
+          }
+        }
+        @if (view() === 'trip') {
+          <nb-trip-view
+            [state]="state()!"
+            [lang]="lang()"
+            [selectedKey]="selectedKey()"
+            [destinationName]="destinationName()"
+            [compact]="tab() === 'map'"
+            (selectOption)="selectedKey.set($event)"
+          />
+        } @else {
+          <nb-line-view
+            [state]="state()!"
+            [lang]="lang()"
+            [compact]="tab() === 'map'"
+            (switchDirection)="switchDirection()"
+            (selectCandidate)="openLine($event)"
+          />
+        }
+      }
+    }
+
+    @if (streetStops().length && view() !== 'loading' && view() !== 'error') {
+      <section>
+        <h2 class="section-title">{{ t().streetStops }}</h2>
+        <div class="chips">
+          @for (stop of streetStops(); track stop.stop_id) {
+            <button
+              type="button"
+              class="chip"
+              [class.active]="stop.stop_id === chosenStopId()"
+              [attr.aria-pressed]="stop.stop_id === chosenStopId()"
+              (click)="chooseStreetStop(stop)"
+            >
+              <bdi>{{ lang() === 'he' || lang() === 'ar' ? stop.stop_name_he : stop.stop_name }}</bdi>
+            </button>
+          }
+        </div>
+      </section>
+    }
+
+    @if (cafes().length && hasMap()) {
+      <section class="card cafes">
+        <h2><nb-icon name="cafe" /> {{ t().cafesTitle }}</h2>
+        <ul>
+          @for (cafe of cafes(); track cafe.id) {
+            <li>
+              <bdi>{{ cafe.name }}</bdi>
+              <span class="muted">{{ cafe.distance }}</span>
+              @if (cafe.url) {
+                <a [href]="cafe.url" target="_blank" rel="noopener">{{ t().openInMaps }}</a>
+              }
+            </li>
+          }
+        </ul>
+      </section>
+    }
+  }
+</main>
+
+<nb-data-sources-footer [lang]="lang()" />

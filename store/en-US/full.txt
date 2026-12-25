@@ -1,0 +1,25 @@
+nextBus shows when your bus comes and how to get where you are going by bus in Israel.
+
+NOT A GOVERNMENT APP. nextBus is an independent app. It does not represent any government body and is not affiliated with or endorsed by one.
+
+WHAT IT DOES
+• Buses near you: the closest stops, the lines that stop there and the time of the next bus.
+• Trips from door to door: type an address, a place or a stop, and see up to three trips with walking, transfers and arrival time.
+• Search by line number: the nearest stop, the next bus and all stops of the line, in both directions.
+• Live map: your route, the stops and the bus itself when it sends its position. Cafés near the stop if the wait is long.
+• Honest times: “Live” means the real position of the bus, “Timetable” means the official timetable. If there are no buses now, for example on Shabbat, the app tells you when the line runs again.
+• Search by voice.
+• Five languages: English, Hebrew, Arabic, Russian and Ukrainian. Light and dark theme.
+
+No registration and no ads.
+
+WHERE THE INFORMATION COMES FROM
+Timetables and real-time positions come from open data published by the National Public Transport Authority of Israel, Ministry of Transport:
+• National Public Transport Authority: https://www.gov.il/en/departments/public_transportion_authority
+• Timetables (GTFS): https://www.gov.il/he/pages/gtfs_general_transit_feed_specifications
+• Real-time data (SIRI): https://www.gov.il/he/pages/real_time_information_siri
+Real-time positions are received through Open Bus Stride, a service of The Public Knowledge Workshop: https://open-bus-stride-api.hasadna.org.il/docs
+
+Real times can differ from what is shown, especially on holidays and during road works. Check important trips with the bus operator.
+
+Privacy: https://nextbus-production-04bce44f.up.railway.app/privacy

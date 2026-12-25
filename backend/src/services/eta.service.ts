@@ -1,6 +1,7 @@
 import type {
   BoundingBox,
   MapProjection,
+  NearestBusInfo,
   RenderMode,
   StopTimelineItem,
   TimelineWindow,
@@ -361,6 +362,30 @@ export function selectCatchableVehicle(
   const catchable = estimates.find((e) => e.etaMinutes >= minEtaMinutes);
   if (catchable) return { ...catchable, catchable: true };
   return { ...estimates[estimates.length - 1], catchable: false };
+}
+
+/**
+ * Bus known only from the timetable. Nobody knows where the vehicle is, so it carries the boarding
+ * stop as its coordinates and `is_realtime: false`; clients must not draw it as a bus on the map.
+ */
+export function buildScheduledBusInfo(
+  boardStopSequence: number,
+  boardLat: number,
+  boardLon: number,
+  etaMinutes: number
+): NearestBusInfo {
+  return {
+    vehicle_id: 'scheduled',
+    lat: boardLat,
+    lon: boardLon,
+    bearing: 0,
+    recorded_at_time: new Date().toISOString(),
+    current_stop_sequence: boardStopSequence,
+    is_realtime: false,
+    eta_source: 'scheduled',
+    stops_away: 0,
+    eta_minutes: etaMinutes
+  };
 }
 
 const DEFAULT_MAP_ASPECT_RATIO = 600 / 320; // 15:8

@@ -1,11 +1,21 @@
 # nextBus — Session Handoff State
 Compact disk sync between **Antigravity IDE** and **Claude Code**. Keep under 40 lines.
 
-## Completed (`main`)
-- Bootstrapped Servel Standard constitution, queue bridge, and context sync (GitHub: `andreizav/nextBus`, Google Drive: `projects/nextbus` / `1n-8LnCNit-dWpZFgmgONPFxNWFtiAbsv`).
+## Current Status (`main`, 1.2.0)
+- **Отказ Google Play 2026-11-23 («Misleading Claims»):** в описании не было ссылок на официальные источники и явного отказа от связи с государством. Новые тексты с `gov.il`: `store/{iw-IL,ru-RU,en-US}/`. То же видно внизу каждого экрана приложения.
+- **Честное время:** прибытие только из GPS (`realtime`) или официального расписания (`scheduled`). Нет ни того, ни другого — `no_service_now` и время следующего рейса. Раньше сервер придумывал автобусы.
+- **Сеть в памяти** (`backend/src/services/network.service.ts`, `backend/data/gtfs-network.json.gz`): остановки рядом, номера, прямые поездки и пересадки за 0,1–1 с вместо 7–26 с. SQL-поиск пересадок на Supabase упирался в лимит времени; он остался запасным.
+- **Интерфейс переписан:** начальный экран, маршрут по шагам, номер, карта, ошибки с «Повторить», «Назад» телефона, работа без сети (`frontend/src/sw.js`), 5 языков, светлая и тёмная тема, очистка истории (`DELETE /api/history`).
+- **Android:** в магазин уходит подписанная 1.1.0 (2): она открывает сайт, поэтому показывает новый интерфейс. 1.2.0 (3) подготовлена (без разрешения на уведомления, светлые панели); подпись — `scripts/build-android.sh`, пароль ключа вводит владелец.
 
 ## Verification
-- Bridges checked (`gh auth status`, Google Drive folder `projects/nextbus` + `inbox/` verified), Zero-Seed `.gitignore` active.
+- `cd backend && npx tsc --noEmit && npx vitest run`: 84/84. `cd frontend && npm run build`: OK. 20 проверок поведения в браузере (поиск, назад, обратно, языки, ошибки, без сети, без геолокации, встраивание MCP): OK.
+- Живое положение автобусов проверено только тестами: в пятницу вечером рейсов почти нет.
+
+## Known Risks / Notes
+- Импорт расписания запускать только с пустыми `DATABASE_URL SUPABASE_URL SUPABASE_KEY SUPABASE_SERVICE_KEY`: иначе он пишет в боевую базу. Команда в `docs/spec.md` §1.
+- Расписание собрано 2026-12-24 и устаревает: обновлять не реже раза в месяц и перед праздниками.
+- Push в `main` выкладывает сервер на Railway.
 
 ## Next Atomic Step
-- Run `next`, `/run-task`, or `/auto-task` to execute `T-001` or the first `ready` GitHub Issue.
+- Google Play: дождаться проверки 1.1.0 (2) в закрытом тесте; для публикации нужны 12 тестировщиков 14 дней подряд. Рассылку в WhatsApp владелец сделает в конце.

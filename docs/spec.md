@@ -3,6 +3,13 @@
 ## 1. Overview
 **nextBus** is a Cloud-Native real-time Israeli public transit tracking service integrated with **Google Connected Apps** (Google Search & Gemini) via the **Model Context Protocol (MCP)** as well as direct standalone web/mobile usage.
 
+### In-Memory Network (primary, since 1.2.0)
+`backend/src/services/network.service.ts` loads all stops, routes and stop orders from `backend/data/gtfs-network.json.gz`. It serves nearby lines, line lookup, direct trips and trips with one transfer, ordered by arrival time according to the timetable; trips with two transfers go through the major hubs. PostGIS RPCs below remain the fallback when the file is missing, and the source for city and street names. The pair cache `route:pair` is used only in that fallback.
+
+The network and the timetable are built together, so stop numbers match the departure offsets:
+`cd database && DATABASE_URL= SUPABASE_URL= SUPABASE_KEY= SUPABASE_SERVICE_KEY= npx tsx import-gtfs-schedules.ts --from-mot`
+(empty variables keep the importer away from the production database). The feed changes weekly; rebuild it regularly, at least once a month and before holidays.
+
 ### Three-Layer Data & Lookup Architecture
 1. **Layer 1 — Primary GTFS Database (Supabase PostgreSQL + PostGIS):**
    All stops, routes, city central hubs (`find_central_stop_for_city` including **Be'er Sheva / באר שבע** and **Eilat / אילת**), popular street corridors (`find_popular_stop_on_street`), and A→B direct/transfer connections (`find_direct_trips`, `find_transfer_trips`) are queried from our own PostGIS database first, strictly ordered by `(route_id, direction_id, stop_sequence ASC)`.
@@ -81,8 +88,12 @@ Nationwide coverage includes Southern Israel hubs & corridors (**Be'er Sheva / �
 | `geo:cache:{query_hash}` | String (JSON) | `86400s` (24h) | Cached fallback geocoder result (`lat`, `lon`, `formatted_address`, `place_name`, snapped GTFS stop). |
 | `bus:cafes:v3:{lat}:{lon}` | String (JSON) | `3600s` (1h) | Cached nearby cafes strictly within `400m` when waiting `>10 min`. |
 
-### Scheduled GTFS Fallback When No Live SIRI Vehicle Exists
-When Redis `bus:state:{route_id}:{direction_id}` has no active live vehicle (e.g. a secondary transfer leg, off-peak schedule, or Eilat / Be'er Sheva regional line), the planner synthesizes an estimated schedule entry from GTFS `route_stops` / `stop_times` and explicitly labels it with `eta_source: "scheduled"` and `is_realtime: false` instead of returning an empty screen. Live SIRI-backed results carry `eta_source: "realtime"`, `is_realtime: true`, and `last_updated_sec_ago`.
+### Honest ETA rule
+An arrival time has one of two sources and is never invented:
+- `eta_source: "realtime"`: fresh GPS of a vehicle from Redis `bus:state:{route_id}:{direction_id}`;
+- `eta_source: "scheduled"`: the official timetable (`backend/data/gtfs-schedules.json.gz`), without a vehicle position.
+
+If a line has neither within the next 12 hours, its trip is skipped. If nothing is left, the response carries `nearest_bus: null` and `no_service_now { next_departure_at?, line_number?, stop_name?, stop_name_he? }`, and the app says when the line runs again. Lines on the start screen get `next_departure_at` instead of an ETA.
 
 ---
 
@@ -271,6 +282,7 @@ Upon user confirmation ("Yes, search from the specified point"), the client retr
 | :--- | :--- | :--- |
 | `POST` | `/mcp` | MCP JSON-RPC / Streamable HTTP endpoint (`entry_context: "mcp"`) |
 | `POST` | `/api/search-routes` | Standalone Intent Router (`entry_context: "standalone"`): handles line lookup, disambiguation, A->B transfers, destination granularity, and `location_mismatch` / `ignore_user_location` confirmation |
+| `DELETE` | `/api/history?user_id=` | Removes the recent trips of an installation (button “Clear”) |
 | `GET` | `/api/live-status` | 15s widget polling endpoint; reads Redis cache and returns `timeline_window`, `candidates`, and `trip_options` |
 | `GET` | `/.well-known/google-connected-apps` | Google Connected Console domain verification JSON |
 | `GET` | `/privacy` | Static Privacy Policy HTML page |

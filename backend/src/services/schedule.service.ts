@@ -222,6 +222,55 @@ export function getNextScheduledDeparture(
   return null;
 }
 
+export interface NextServiceDeparture {
+  /** ISO time at which the next timetabled bus reaches the stop. */
+  departureAt: string;
+  minutesFromNow: number;
+}
+
+/**
+ * First timetabled bus at the stop within the coming week. Used to tell the passenger when the
+ * line runs again (night, Friday evening, Saturday) instead of inventing an arrival time.
+ */
+export function getNextServiceDeparture(
+  routeId: string,
+  directionId: 0 | 1,
+  stopSequence: number,
+  now: Date = new Date()
+): NextServiceDeparture | null {
+  const entry = getScheduleMap().get(`${routeId}:${directionId}`);
+  if (!entry) return null;
+
+  const soon = getNextScheduledDeparture(routeId, directionId, stopSequence, now);
+  if (soon) {
+    return {
+      departureAt: new Date(now.getTime() + soon.etaMinutes * 60_000).toISOString(),
+      minutesFromNow: soon.etaMinutes
+    };
+  }
+
+  const offsets = entry.o ?? [];
+  const stopOffsetMin =
+    offsets.length > 0
+      ? Math.max(0, offsets[Math.min(offsets.length - 1, Math.max(0, stopSequence - 1))] ?? 0)
+      : 0;
+  const { dayOfWeek, minutesSinceMidnight } = getIsraelLocalClock(now);
+  for (let day = 0; day <= 7; day++) {
+    const minDeparture = day === 0 ? minutesSinceMidnight - stopOffsetMin : 0;
+    const departure = findFirstGreaterOrEqual(
+      getBucketForDay(entry, (dayOfWeek + day) % 7),
+      minDeparture
+    );
+    if (departure === undefined) continue;
+    const minutesFromNow = day * 1440 + departure + stopOffsetMin - minutesSinceMidnight;
+    return {
+      departureAt: new Date(now.getTime() + minutesFromNow * 60_000).toISOString(),
+      minutesFromNow
+    };
+  }
+  return null;
+}
+
 export function getScheduledRideDuration(
   routeId: string,
   directionId: 0 | 1,
@@ -250,6 +299,7 @@ export function getLoadedScheduleCount(): number {
 export const scheduleService = {
   getIsraelLocalClock,
   getNextScheduledDeparture,
+  getNextServiceDeparture,
   getScheduledRideDuration,
   getLoadedScheduleCount,
   setScheduleOverrideForTests,

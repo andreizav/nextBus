@@ -1,8 +1,8 @@
 import {
+  buildScheduledBusInfo,
   buildTimelineWindow,
   calculateWalkMinutes,
   computeAspectCorrectedBbox,
-  estimateVehicleEta,
   projectCoordinatesToBbox,
   resolveRenderMode,
   selectCatchableVehicle
@@ -17,34 +17,8 @@ import type {
   CachedRouteState,
   LiveBusStatusResponse,
   NearestBusInfo,
-  VehicleTelemetry
+  NoServiceInfo
 } from '../types/bus.types.js';
-
-function synthesizeNextApproachingVehicle(
-  allStops: RouteStopCoord[],
-  userStopSequence: number,
-  directionId: 0 | 1
-): VehicleTelemetry | null {
-  if (allStops.length === 0) return null;
-  const targetSeq = Math.max(1, userStopSequence - 3);
-  const stop =
-    allStops.find((s) => s.stop_sequence === targetSeq) ??
-    allStops[Math.max(0, Math.min(allStops.length - 1, targetSeq - 1))];
-
-  if (!stop) return null;
-
-  return {
-    vehicle_id: `egged-49-next-${directionId}`,
-    lat: stop.lat,
-    lon: stop.lon,
-    bearing: directionId === 0 ? 345 : 165,
-    recorded_at_time: new Date().toISOString(),
-    current_stop_sequence: stop.stop_sequence,
-    speed_kmh: 24,
-    last_updated_sec_ago: 0,
-    is_realtime: false
-  };
-}
 
 export interface GetLiveBusStatusParams {
   lineNumber: string;
@@ -120,64 +94,47 @@ export async function getLiveBusStatus(
         )
       : null;
 
-  let isRealtime = false;
-  let etaSource: 'realtime' | 'scheduled' | 'estimated' = 'estimated';
-  let nearestVehicle: VehicleTelemetry | null = null;
-  let etaMinutes = 12;
-
-  if (liveEstimate && liveEstimate.catchable) {
-    nearestVehicle = liveEstimate.vehicle;
-    isRealtime = nearestVehicle.is_realtime !== false;
-    etaSource = 'realtime';
-    etaMinutes = liveEstimate.etaMinutes;
-  } else if (scheduled) {
-    nearestVehicle = synthesizeNextApproachingVehicle(allStops, nearestStop.stop_sequence, directionId);
-    etaSource = 'scheduled';
-    etaMinutes = scheduled.etaMinutes;
-  } else if (liveEstimate) {
-    nearestVehicle = liveEstimate.vehicle;
-    isRealtime = nearestVehicle.is_realtime !== false;
-    etaSource = 'realtime';
-    etaMinutes = liveEstimate.etaMinutes;
-  } else {
-    nearestVehicle = synthesizeNextApproachingVehicle(allStops, nearestStop.stop_sequence, directionId);
-  }
-
   let nearestBus: NearestBusInfo | null = null;
+  let noServiceNow: NoServiceInfo | undefined;
 
-  if (nearestVehicle) {
-    const estimate =
-      liveEstimate && etaSource === 'realtime'
-        ? liveEstimate
-        : estimateVehicleEta(
-            allStops,
-            nearestVehicle,
-            nearestStop.stop_sequence,
-            nearestStop.stop_lat,
-            nearestStop.stop_lon
-          );
-    if (etaSource === 'estimated') {
-      etaMinutes = estimate.etaMinutes;
-    }
-
-    const matchedStop =
-      allStops.find((s) => s.stop_sequence === nearestVehicle.current_stop_sequence) ??
-      allStops[Math.max(0, Math.min(allStops.length - 1, nearestVehicle.current_stop_sequence - 1))];
-
+  if (liveEstimate?.catchable || (liveEstimate && !scheduled)) {
+    const vehicle = liveEstimate.vehicle;
+    const currentStop = allStops.find((s) => s.stop_sequence === vehicle.current_stop_sequence);
     nearestBus = {
-      ...nearestVehicle,
-      last_updated_sec_ago: nearestVehicle.last_updated_sec_ago ?? 0,
-      is_realtime: isRealtime,
-      eta_source: etaSource,
-      route_distance_meters: estimate.routeDistanceMeters,
-      stops_away: estimate.stopsAway,
-      eta_minutes: etaMinutes,
-      current_stop_code: matchedStop?.stop_code,
-      current_stop_name: matchedStop?.stop_name,
-      current_stop_name_he: matchedStop?.stop_name_he
+      ...vehicle,
+      last_updated_sec_ago: vehicle.last_updated_sec_ago ?? 0,
+      is_realtime: true,
+      eta_source: 'realtime',
+      route_distance_meters: liveEstimate.routeDistanceMeters,
+      stops_away: liveEstimate.stopsAway,
+      eta_minutes: liveEstimate.etaMinutes,
+      current_stop_code: currentStop?.stop_code,
+      current_stop_name: currentStop?.stop_name,
+      current_stop_name_he: currentStop?.stop_name_he
+    };
+  } else if (scheduled) {
+    nearestBus = buildScheduledBusInfo(
+      nearestStop.stop_sequence,
+      nearestStop.stop_lat,
+      nearestStop.stop_lon,
+      scheduled.etaMinutes
+    );
+  } else {
+    const next = scheduleService.getNextServiceDeparture(
+      nearestStop.route_id,
+      directionId,
+      nearestStop.stop_sequence,
+      now
+    );
+    noServiceNow = {
+      ...(next ? { next_departure_at: next.departureAt } : {}),
+      line_number: nearestStop.route_short_name,
+      stop_name: nearestStop.stop_name,
+      stop_name_he: nearestStop.stop_name_he
     };
   }
 
+  const etaMinutes = nearestBus?.eta_minutes ?? 0;
   const renderMode = resolveRenderMode(etaMinutes, Boolean(params.includeNearbyPlaces));
 
   const busLat = nearestBus?.lat ?? nearestStop.stop_lat;
@@ -232,6 +189,7 @@ export async function getLiveBusStatus(
 
   return {
     intent_type: 'LINE_LOOKUP',
+    ...(noServiceNow ? { no_service_now: noServiceNow } : {}),
     render_mode: renderMode,
     updated_at: cachedState?.updated_at ?? new Date().toISOString(),
     cache_hit: cacheHit,

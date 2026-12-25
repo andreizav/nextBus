@@ -4,6 +4,7 @@ import {
   getIsraelLocalClock,
   getLoadedScheduleCount,
   getNextScheduledDeparture,
+  getNextServiceDeparture,
   getScheduledRideDuration,
   setScheduleOverrideForTests,
   type CompactRouteSchedule
@@ -87,5 +88,24 @@ describe('GTFS Schedule Service', () => {
     expect(getScheduledRideDuration('gtfs-dur', 0, 2, 5)).toBe(18);
     expect(getScheduledRideDuration('gtfs-dur', 0, 5, 2)).toBeNull();
     expect(getScheduledRideDuration('gtfs-missing', 0, 1, 3)).toBeNull();
+  });
+
+  it('finds the first bus after Shabbat, and nothing for a line without trips', () => {
+    setScheduleOverrideForTests(
+      new Map([
+        ['gtfs-shabbat:0', { w: [480], f: [875], s: [1140], o: [0, 5] }],
+        ['gtfs-weekday:0', { w: [], u: [600], f: [], s: [], o: [] }],
+        ['gtfs-none:0', { w: [], f: [], s: [], o: [] }]
+      ])
+    );
+    const fridayEvening = new Date('2026-12-25T19:10:00+02:00');
+    expect(getNextScheduledDeparture('gtfs-shabbat', 0, 2, fridayEvening)).toBeNull();
+    expect(getNextServiceDeparture('gtfs-shabbat', 0, 2, fridayEvening)?.departureAt).toBe(
+      new Date('2026-12-26T19:05:00+02:00').toISOString()
+    );
+    expect(getNextServiceDeparture('gtfs-weekday', 0, 1, fridayEvening)?.departureAt).toBe(
+      new Date('2026-12-27T10:00:00+02:00').toISOString()
+    );
+    expect(getNextServiceDeparture('gtfs-none', 0, 1, fridayEvening)).toBeNull();
   });
 });

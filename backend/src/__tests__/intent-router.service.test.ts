@@ -10,6 +10,7 @@ import {
   parseExplicitOriginAndRoute
 } from '../services/intent-router.service.js';
 import { redisService } from '../services/redis.service.js';
+import { scheduleService } from '../services/schedule.service.js';
 import { supabaseService } from '../services/supabase.service.js';
 
 describe('Intent Router & Conversational Query Parsing', () => {
@@ -353,6 +354,10 @@ describe('Intent Router & Conversational Query Parsing', () => {
         is_central_hub: true
       });
       vi.spyOn(supabaseService, 'findNearbyLinesByNumber').mockResolvedValue([]);
+      const allDay = Array.from({ length: 144 }, (_, i) => i * 10);
+      scheduleService.setScheduleOverrideForTests(
+        new Map([['stride-10480:0', { w: allDay, f: allDay, s: allDay, o: [] }]])
+      );
       const directSpy = vi.spyOn(supabaseService, 'findDirectTrips').mockResolvedValue([
         {
           route_id: 'stride-10480',
@@ -435,6 +440,7 @@ describe('Intent Router & Conversational Query Parsing', () => {
         expect(confirmedRes.route.short_name).toBe('480');
         expect(directSpy).toHaveBeenCalledWith(32.0837, 34.7978, 31.789, 35.203, 600);
       } finally {
+        scheduleService.clearScheduleOverrideForTests();
         vi.restoreAllMocks();
       }
     });
